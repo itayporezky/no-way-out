@@ -4,6 +4,18 @@
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
+# Starts every recipe that must not reach AWS: hides all logins, and keeps
+# OpenTofu's files away from .terraform, which points at the real state bucket.
+# Providers are downloaded once and shared.
+offline := """
+    unset AWS_PROFILE AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+    export AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null
+    export AWS_EC2_METADATA_DISABLED=true
+    export TF_DATA_DIR=.terraform-offline
+    export TF_PLUGIN_CACHE_DIR=${XDG_CACHE_HOME:-$HOME/.cache}/no-way-out/terraform-providers
+    mkdir -p "$TF_PLUGIN_CACHE_DIR"
+"""
+
 # List the recipes
 default:
     @just --list
@@ -17,6 +29,7 @@ check: init-tofu
     #!/usr/bin/env bash
     set -euo pipefail
     shopt -s nullglob
+    {{offline}}
 
     # Tracked files plus new ones that git does not ignore. Scripts must end in
     # .sh to be found, and a deleted one must be staged before git forgets it.
@@ -33,13 +46,11 @@ check: init-tofu
         # Only terraform/ is copied, so files that its code reads must be in there.
         copy=$(mktemp -d)
         trap 'rm -rf "$copy"' EXIT
-        tar -c --exclude=.terraform --exclude=.terraform.lock.hcl --exclude='*.tfstate*' terraform \
+        tar -c --exclude='.terraform*' --exclude='*.tfstate*' terraform \
             | tar -x -C "$copy"
-        # Download each provider once. Terraform only trusts this cache without
-        # a lock file if told to, which is fine for a copy we throw away.
-        export TF_PLUGIN_CACHE_DIR=${XDG_CACHE_HOME:-$HOME/.cache}/no-way-out/terraform-providers
+        # Terraform only trusts the shared providers without a lock file if told
+        # to, which is fine for a copy we throw away.
         export TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE=1
-        mkdir -p "$TF_PLUGIN_CACHE_DIR"
         for dir in terraform/*/; do
             echo "== $dir"
             scripts/tool.sh tofu -chdir="$dir" validate
@@ -60,10 +71,8 @@ test: init-tofu
     set -euo pipefail
     shopt -s nullglob
 
-    # A test that forgets to mock AWS must fail, not reach the real account.
-    unset AWS_PROFILE AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
-    export AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null
-    export AWS_EC2_METADATA_DISABLED=true
+    # A test that forgets to mock AWS fails here, because there is no login.
+    {{offline}}
 
     for dir in terraform/*/; do
         scripts/tool.sh tofu -chdir="$dir" test
@@ -91,6 +100,7 @@ init-tofu:
     #!/usr/bin/env bash
     set -euo pipefail
     shopt -s nullglob
+    {{offline}}
     for dir in terraform/*/; do
         echo "== tofu init $dir"
         scripts/tool.sh tofu -chdir="$dir" init -backend=false -input=false -lockfile=readonly >/dev/null
