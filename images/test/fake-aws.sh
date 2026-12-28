@@ -14,6 +14,12 @@ if [ -e "$FAKE/expired" ]; then
     exit 255
 fi
 
+# build.sh must use the exported keys: the profile may stop and ask for an MFA code
+if [ "$1" != configure ] && [ -n "${AWS_PROFILE:-}" ]; then
+    echo "Enter MFA code" >&2
+    exit 255
+fi
+
 add() {
     mkdir -p "$FAKE/$1"
     touch "$FAKE/$1/$2"
@@ -21,6 +27,10 @@ add() {
 }
 
 case $call in
+"configure export-credentials")
+    if [ "$SCENARIO" = "old session" ]; then left="30 minutes"; else left="1 hour"; fi
+    echo "export AWS_CREDENTIAL_EXPIRATION=$(date -u -d "$left" +%FT%T+00:00)"
+    ;;
 "ssm get-parameter") cat "$FAKE/ca" ;;
 "ec2 create-vpc") add vpcs vpc-1 ;;
 "ec2 create-internet-gateway") add internet-gateways igw-1 ;;

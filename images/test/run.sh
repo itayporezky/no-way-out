@@ -13,14 +13,19 @@ ssh-keygen -q -t ed25519 -N '' -f "$work/ca"
 
 # expect SCENARIO EXIT_CODE WHAT_IS_LEFT
 expect() {
-    export SCENARIO=$1 FAKE=$work/state
+    export SCENARIO=$1 FAKE=$work/state AWS_PROFILE=range-operator
     rm -rf "$FAKE"
     mkdir -p "$FAKE"/{instances,subnets,security-groups,route-tables,internet-gateways}
     cp "$work/ca" "$FAKE/ca"
 
     local status=0 left
-    # setsid gives it its own process group, so the fake Ctrl-C stops only this
-    PATH=$work/bin:$PATH setsid --wait ../build.sh >"$work/out" 2>"$work/err" || status=$?
+    # setsid gives it its own process group, so the fake Ctrl-C stops only this. It
+    # also stops cat, like 'tee' in 'just image 2>&1 | tee log'. The shell around
+    # them survives, to wait for build.sh and pass on its exit code.
+    # shellcheck disable=SC2016 # the inner shell fills these in
+    PATH=$work/bin:$PATH setsid --wait bash -c \
+        'trap : INT; ../build.sh 2>&1 >"$1/out" | cat >"$1/err"; exit "${PIPESTATUS[0]}"' \
+        test "$work" || status=$?
     left=$(cd "$FAKE" && find . -mindepth 2 -type f -printf '%f\n' | sort | xargs)
     if [ "$status" != "$2" ] || [ "$left" != "$3" ]; then
         cat "$work/err" >&2
@@ -35,6 +40,8 @@ expect "success" 0 "ami-1 snap-1"
 grep -qx old-images "$work/state/deleted"
 grep -qx old-snapshots "$work/state/deleted"
 
+expect "old session" 1 ""
+grep -q "minutes left" "$work/err"
 expect "setup fails" 1 ""
 for call in create-vpc wait run-instances create-image; do
     expect "interrupt $call" 130 ""

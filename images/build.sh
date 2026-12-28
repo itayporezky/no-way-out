@@ -98,8 +98,10 @@ clean_up() {
     local status=$? left
     exec >&2 # standard output is only for the image ID
     trap - EXIT
-    trap '' INT TERM HUP # a second Ctrl-C must not stop this
-    set +e               # one failed delete must not stop the others
+    # A second Ctrl-C must not stop this. Nor must PIPE: with '| tee log', Ctrl-C
+    # ends tee too, and the next message we write to it would end us.
+    trap '' INT TERM HUP PIPE
+    set +e # one failed delete must not stop the others
     log "cleaning up, this takes a minute or two"
     sleep 5 # AWS may need a moment to list what was created last
     for _ in {1..6}; do
@@ -123,6 +125,27 @@ give_up() {
     console | tail -n 40 >&2
     exit 1
 }
+
+# --- The AWS session
+
+# Take the keys out of the profile and use them for their full hour. Through the
+# profile, the AWS CLI would ask for a new MFA code 15 minutes before the end,
+# maybe in the middle of the clean-up.
+if [ "${AWS_PROFILE:-}" != range-operator ]; then
+    log "run with AWS_PROFILE=range-operator"
+    exit 1
+fi
+login=$(aws configure export-credentials --format env)
+eval "$login" # sets AWS_ACCESS_KEY_ID and friends, prints nothing
+unset AWS_PROFILE
+
+# 20 minutes for setup, 10 for the image, and the rest for the clean-up
+minutes_left=$((($(date -d "$AWS_CREDENTIAL_EXPIRATION" +%s) - $(date +%s)) / 60))
+if [ "$minutes_left" -lt 45 ]; then
+    log "the session has $minutes_left minutes left and a build can need 45." \
+        "Forget it with 'rm -r ~/.aws/cli/cache', then log in again"
+    exit 1
+fi
 
 # --- What we start from
 
@@ -152,6 +175,7 @@ zone=$(aws ec2 describe-instance-type-offerings --location-type availability-zon
 trap clean_up EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
+trap 'exit 141' PIPE
 
 log "creating the network and the builder (tag build=$build)"
 vpc=$(create create-vpc --cidr-block 10.98.0.0/24 --tag-specifications "$(tag vpc)" --query Vpc.VpcId)

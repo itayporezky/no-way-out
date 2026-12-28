@@ -9,8 +9,16 @@ AWS_PROFILE=range-admin just ssh-ca     # once: creates the signing key
 AWS_PROFILE=range-operator just image   # prints the image ID
 ```
 
-Start the build with a fresh session: it can take up to 40 minutes, and a session
-lasts one hour. The lab uses the newest image with the tags `project=no-way-out`,
+The build needs a session with at least 45 of its 60 minutes left, and stops at once
+if there are fewer. The AWS CLI keeps using a session until its last 15 minutes. To
+get a new one earlier, delete its saved temporary keys and log in again:
+
+```bash
+rm -r ~/.aws/cli/cache
+aws sts get-caller-identity --profile range-operator-mfa
+```
+
+The lab uses the newest image with the tags `project=no-way-out`,
 `layer=image` and `image=base`. The two newest are kept.
 
 ## How the build works
