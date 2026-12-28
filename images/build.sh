@@ -4,7 +4,8 @@
 #
 # It starts a stock Ubuntu machine in a temporary network, lets images/setup.sh
 # set it up, and copies its disk into an image. Nobody logs in to the builder, so
-# it needs no key pair. Everything temporary is deleted on every kind of exit.
+# it needs no key pair. Everything temporary is deleted on success, failure and
+# Ctrl-C. Only a killed script (kill -9, power cut) leaves things behind.
 set -euo pipefail
 cd "$(dirname "$0")"
 export AWS_REGION=us-east-1 AWS_PAGER='' # no pager, which would wait for a key
