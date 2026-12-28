@@ -4,6 +4,12 @@ variable "budget_email" {
   sensitive   = true
 }
 
+variable "mfa_device_name" {
+  description = "Name given to the owner's authenticator app in the AWS console."
+  type        = string
+  default     = "owner"
+}
+
 variable "github_subject" {
   description = <<-EOT
     The one GitHub Actions token subject that may use range-operator, such as

@@ -6,6 +6,7 @@ mock_provider "aws" {}
 # Every variable is set here, because 'tofu test' also reads local.auto.tfvars
 variables {
   budget_email                 = "nobody@example.com"
+  mfa_device_name              = "owner"
   github_subject               = null
   create_github_provider       = true
   create_instance_connect_role = true

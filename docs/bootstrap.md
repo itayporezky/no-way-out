@@ -73,7 +73,9 @@ tofu output -json | jq '{state_bucket: .state_bucket.value, data_bucket: .data_b
 
 1. **Enable console access**, and set a password. It never touches OpenTofu.
 2. **Assign MFA device** → **Authenticator app**, with the device name **`owner`**.
-   The CLI profiles expect exactly that name.
+   The CLI profiles expect exactly that name. For another one, set
+   `mfa_device_name` in `local.auto.tfvars` before the first apply. A passkey is
+   not enough: the CLI needs a 6-digit code.
 
 Root must add this first device. The owner can manage MFA devices only after
 signing in with one, so a stolen session cannot add its own.

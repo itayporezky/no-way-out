@@ -27,7 +27,7 @@ output "aws_config" {
     [profile range-${name}-mfa]
     role_arn = ${role.arn}
     source_profile = no-way-out-owner
-    mfa_serial = arn:aws:iam::${data.aws_caller_identity.current.account_id}:mfa/owner
+    mfa_serial = arn:aws:iam::${data.aws_caller_identity.current.account_id}:mfa/${var.mfa_device_name}
     duration_seconds = ${role.max_session_duration}
     region = us-east-1
 

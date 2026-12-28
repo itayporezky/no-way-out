@@ -68,7 +68,7 @@ resource "aws_iam_user_policy" "owner" {
         ]
         Resource = [
           aws_iam_user.owner.arn,
-          "arn:aws:iam::${data.aws_caller_identity.current.account_id}:mfa/owner*",
+          "arn:aws:iam::${data.aws_caller_identity.current.account_id}:mfa/${var.mfa_device_name}",
         ]
         Condition = local.recent_mfa
       },
