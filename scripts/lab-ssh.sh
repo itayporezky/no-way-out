@@ -24,13 +24,11 @@ make_login() {
     local dir=$1 validity=$2
     ssh-keygen -q -t ed25519 -N '' -C lab-ssh -f "$dir/key"
 
-    # The CA key is on this machine only for as long as signing takes
-    aws ssm get-parameter --name /no-way-out/ssh-ca --with-decryption \
-        --query Parameter.Value --output text >"$dir/ca"
-    # 'clear' takes away every extra right, such as port forwarding
-    ssh-keygen -q -s "$dir/ca" -I lab-ssh -n range -V "$validity" \
-        -O clear -O permit-pty "$dir/key.pub"
-    rm -f "$dir/ca"
+    # <( ) hands the CA key to ssh-keygen through a pipe, so it is never a file
+    # here. 'clear' takes away every extra right, such as port forwarding.
+    ssh-keygen -q -I lab-ssh -n range -V "$validity" -O clear -O permit-pty \
+        -s <(aws ssm get-parameter --name /no-way-out/ssh-ca --with-decryption \
+            --query Parameter.Value --output text) "$dir/key.pub"
 }
 
 # One hour, like an AWS session. The machine checks these times with its own
@@ -38,9 +36,7 @@ make_login() {
 validity=-5m:+1h
 
 if [ "${1:-}" = --make-login ]; then
-    dir=${2:?usage: lab-ssh.sh --make-login DIR [VALIDITY]}
-    trap 'rm -f "$dir/ca"' EXIT
-    make_login "$dir" "${3:-$validity}"
+    make_login "${2:?usage: lab-ssh.sh --make-login DIR [VALIDITY]}" "${3:-$validity}"
     exit
 fi
 
@@ -50,10 +46,8 @@ shift
 if [ -n "${LAB_SSH_DIR:-}" ]; then
     dir=$LAB_SSH_DIR
 else
-    # /dev/shm is memory, so the keys never reach a disk
-    base=/dev/shm
-    [ -w "$base" ] || base=${TMPDIR:-/tmp}
-    dir=$(mktemp -d "$base/lab-ssh.XXXXXX")
+    # /dev/shm is memory, so the key never reaches a disk
+    dir=$(mktemp -d /dev/shm/lab-ssh.XXXXXX)
     trap 'rm -rf "$dir"' EXIT
     make_login "$dir" "$validity"
 fi
