@@ -1,0 +1,89 @@
+# Every tool runs through scripts/tool.sh, which downloads the pinned version.
+# 'check' and 'test' never contact AWS.
+
+set shell := ["bash", "-euo", "pipefail", "-c"]
+
+# List the recipes
+default:
+    @just --list
+
+# Install the git hooks (prek.toml)
+hooks:
+    prek install
+
+# Check formatting, lint, and validate the Terraform code
+check: init-tofu
+    #!/usr/bin/env bash
+    set -euo pipefail
+    shopt -s nullglob
+
+    # Tracked files plus new ones that git does not ignore.
+    git ls-files -z --cached --others --exclude-standard '*.sh' \
+        | xargs -0 --no-run-if-empty scripts/tool.sh shellcheck
+    # actionlint passes the shell inside workflows to our pinned shellcheck.
+    scripts/tool.sh actionlint -shellcheck "scripts/tool.sh shellcheck"
+
+    if [ -d terraform ]; then
+        scripts/tool.sh tofu fmt -check -diff -recursive terraform
+
+        # Terraform validates a copy without the lock file: the two tools get
+        # providers from different registries and would rewrite each other's.
+        copy=$(mktemp -d)
+        trap 'rm -rf "$copy"' EXIT
+        tar -c --exclude=.terraform --exclude=.terraform.lock.hcl --exclude='*.tfstate*' terraform \
+            | tar -x -C "$copy"
+        # Download each provider once. Terraform only trusts this cache without
+        # a lock file if told to, which is fine for a copy we throw away.
+        export TF_PLUGIN_CACHE_DIR=${XDG_CACHE_HOME:-$HOME/.cache}/no-way-out/terraform-providers
+        export TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE=1
+        mkdir -p "$TF_PLUGIN_CACHE_DIR"
+        for dir in terraform/*/; do
+            echo "== $dir"
+            scripts/tool.sh tofu -chdir="$dir" validate
+            scripts/tool.sh terraform -chdir="$copy/$dir" init -backend=false -input=false >/dev/null
+            scripts/tool.sh terraform -chdir="$copy/$dir" validate
+        done
+    fi
+
+    if [ -f go.mod ]; then
+        unformatted=$(gofmt -l .)
+        [ -z "$unformatted" ] || { echo "run 'just fmt' on: $unformatted" >&2; exit 1; }
+        scripts/tool.sh golangci-lint run
+    fi
+
+# Run the unit tests
+test: init-tofu
+    #!/usr/bin/env bash
+    set -euo pipefail
+    shopt -s nullglob
+
+    # A test that forgets to mock AWS must fail, not reach the real account.
+    unset AWS_PROFILE AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+    export AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null
+
+    for dir in terraform/*/; do
+        scripts/tool.sh tofu -chdir="$dir" test
+    done
+    if [ -f go.mod ]; then
+        go test ./...
+    fi
+
+# Scan every commit for secrets (.gitleaks.toml)
+secrets:
+    scripts/tool.sh gitleaks git --redact --no-banner .
+
+# Format the Terraform and Go code
+fmt:
+    if [ -d terraform ]; then scripts/tool.sh tofu fmt -recursive terraform; fi
+    if [ -f go.mod ]; then gofmt -w .; fi
+
+# Download the providers named in the lock files, without the real state.
+[private]
+init-tofu:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    shopt -s nullglob
+    for dir in terraform/*/; do
+        echo "== tofu init $dir"
+        scripts/tool.sh tofu -chdir="$dir" init -backend=false -input=false -lockfile=readonly >/dev/null
+    done
