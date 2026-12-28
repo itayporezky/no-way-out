@@ -1,0 +1,23 @@
+# Secret scanning: gitleaks' default rules plus one of ours. The pre-commit hook
+# (prek.toml) scans each staged change and `just secrets` the whole history.
+
+title = "no-way-out"
+
+[extend]
+useDefault = true
+
+# An account ID is not a password, but this repository is meant to be shown
+# publicly and the ID tells a reader exactly which account to aim at. Matches:
+#   arn:aws:iam::<ID>:role/name
+#   account_id = "<ID>", "AccountId": "<ID>", allowed_account_ids = ["<ID>"]
+[[rules]]
+id = "aws-account-id"
+description = "AWS account ID"
+regex = '''(?i)(?:arn:aws[a-z-]*:[a-z0-9-]*:[a-z0-9-]*:|account_?ids?["']?\s*[:=]+\s*\[?\s*["']?)([0-9]{12})\b'''
+secretGroup = 1
+keywords = ["arn:aws", "account"]
+
+[[rules.allowlists]]
+description = "The example ID used in AWS documentation"
+regexTarget = "secret"
+regexes = ['''^123456789012$''']
