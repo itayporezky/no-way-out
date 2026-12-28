@@ -23,9 +23,9 @@ hooks = [
 [[repos]]
 repo = "local"
 hooks = [
-  # .gitignore already skips these; this stops `git add --force`. State and plan
+  # .gitignore already skips most of these; this stops `git add --force`. State and plan
   # files hold every value in plain text, including secrets.
-  { id = "private-files", name = "no state, plan, key or local settings files", language = "fail", entry = "These files must never be committed: git rm --cached <file>", files = '\.tfstate(\.|$)|(^|[/.])tfplan$|\.(pem|key)$|(^|/)id_(rsa|ecdsa|ed25519)$|(^|/)config\.local\.json$' },
+  { id = "private-files", name = "no state, plan, key or local settings files", language = "fail", entry = "These files must never be committed: git rm --cached <file>", files = '\.tfstate(\.|$)|(^|[/.])(tf)?plan(\.(out|json|txt))?$|\.(pem|key)$|(^|/)id_(rsa|ecdsa|ed25519)(_sk)?$|(^|/)config\.local\.json$' },
   # .gitleaks.toml has the rules and what they let through.
   { id = "gitleaks", name = "no secrets", language = "system", entry = "scripts/tool.sh gitleaks git --pre-commit --staged --redact --no-banner --verbose", pass_filenames = false, always_run = true },
   { id = "tofu-fmt", name = "tofu fmt", language = "system", entry = "scripts/tool.sh tofu fmt", files = '\.(tf|tfvars|tftest\.hcl)$' },
