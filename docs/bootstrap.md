@@ -157,8 +157,10 @@ gh api repos/OWNER/REPO --jq \
 ```
 
 Add it to `local.auto.tfvars` as `github_subject = "..."` and apply as above.
-Jobs that use a GitHub environment, and pull requests, have a different subject
-and are refused. Before relying on it, compare it with the `sub` in a real token.
+Jobs that use a GitHub environment, and workflows started by `pull_request`, have
+a different subject and are refused. Never use `pull_request_target` in this
+repository: it runs as `main`, so it could use the role. Before relying on the
+subject, compare it with the `sub` in a real token.
 
 ## What the operator policy asks of other layers
 
@@ -171,6 +173,10 @@ and are refused. Before relying on it, compare it with the `sub` in a real token
   `..._egress_rule`. Rules inside `aws_security_group` are not tagged.
 - Lab machines need `metadata_options { http_endpoint = "disabled" }`. The planted
   `metadata-on` leak will need its own exception when that phase is built.
+- Disks must be `gp3` and at most 30 GB. Set both `volume_type` and `volume_size`
+  in `root_block_device`.
+- `instance_initiated_shutdown_behavior` may only be `"terminate"`. No other
+  attribute of a running machine can be changed. Replace the machine instead.
 - No key pairs, launch templates or instance profiles.
 - To make an image, use `aws ec2 create-image` and tag both `image` and
   `snapshot`. The provider's `aws_ami_from_instance` does not tag the snapshot.
@@ -202,24 +208,58 @@ image=$(aws ec2 describe-images --owners amazon \
   --filters 'Name=name,Values=al2023-ami-2023.*-x86_64' \
   --query 'sort_by(Images,&CreationDate)[-1].ImageId' --output text)
 
-# launch SIZE METADATA TAGS
+# launch SIZE METADATA DISK_GB TAGS
 launch() {
   aws ec2 run-instances --dry-run --image-id "$image" --subnet-id "$subnet" \
     --security-group-ids "$group" --instance-type "$1" \
     --metadata-options "HttpEndpoint=$2" \
-    ${3:+--tag-specifications "ResourceType=instance,$3" "ResourceType=volume,$3"} 2>&1 | result
+    --block-device-mappings "DeviceName=/dev/xvda,Ebs={VolumeSize=$3,VolumeType=gp3}" \
+    ${4:+--tag-specifications "ResourceType=instance,$4" "ResourceType=volume,$4"} 2>&1 | result
 }
 
-launch t3.small  disabled "$lab"        # DryRunOperation
-launch t3.medium disabled "$lab"        # UnauthorizedOperation: size
-launch t3.small  enabled  "$lab"        # UnauthorizedOperation: metadata on
-launch t3.small  disabled "$listener"   # UnauthorizedOperation: wrong layer
-launch t3.small  disabled               # UnauthorizedOperation: no tags
+launch t3.small  disabled 8   "$lab"        # DryRunOperation
+launch t3.medium disabled 8   "$lab"        # UnauthorizedOperation: size
+launch t3.small  enabled  8   "$lab"        # UnauthorizedOperation: metadata on
+launch t3.small  disabled 500 "$lab"        # UnauthorizedOperation: disk too big
+launch t3.small  disabled 8   "$listener"   # UnauthorizedOperation: wrong layer
+launch t3.small  disabled 8                 # UnauthorizedOperation: no tags
 
 aws ec2 create-vpc --dry-run --cidr-block 10.98.0.0/24 2>&1 | result   # UnauthorizedOperation: no tags
-aws ec2 create-tags --dry-run --resources "$vpc" \
-  --tags Key=x,Value=y 2>&1 | result                                   # UnauthorizedOperation
 aws ec2 describe-vpcs --region us-west-2 2>&1 | result                 # UnauthorizedOperation: region
+```
+
+Next, something that exists without our tags, as the listener does for the
+operator. AWS made this group together with the test network. Sending the right
+tags must not help. The same rule on our own group shows that the call is valid.
+
+```bash
+untagged=$(aws ec2 describe-security-groups --query 'SecurityGroups[0].GroupId' --output text \
+  --filters "Name=vpc-id,Values=$vpc" Name=group-name,Values=default)
+
+aws ec2 create-tags --dry-run --resources "$untagged" \
+  --tags Key=project,Value=no-way-out Key=layer,Value=lab 2>&1 | result   # UnauthorizedOperation
+
+# open_port GROUP
+open_port() {
+  aws ec2 authorize-security-group-ingress --dry-run --group-id "$1" \
+    --ip-permissions 'IpProtocol=tcp,FromPort=22,ToPort=22,IpRanges=[{CidrIp=10.99.0.0/24}]' \
+    --tag-specifications "ResourceType=security-group-rule,$lab" 2>&1 | result
+}
+
+open_port "$group"      # DryRunOperation
+open_port "$untagged"   # UnauthorizedOperation
+```
+
+These two need a running lab machine, so run them in phase 1:
+
+```bash
+machine=$(aws ec2 describe-instances --query 'Reservations[0].Instances[0].InstanceId' --output text \
+  --filters Name=tag:layer,Values=lab Name=instance-state-name,Values=running)
+
+aws ec2 modify-instance-attribute --dry-run --instance-id "$machine" \
+  --instance-initiated-shutdown-behavior Value=terminate 2>&1 | result   # DryRunOperation
+aws ec2 modify-instance-attribute --dry-run --instance-id "$machine" \
+  --instance-type Value=t3.medium 2>&1 | result                          # UnauthorizedOperation
 ```
 
 IAM and S3 have no dry run, so these are harmless even if a limit is broken:
