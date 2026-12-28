@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Opens SSH to a lab machine through its EC2 Instance Connect Endpoint:
+#
+#   scripts/lab-ssh.sh INSTANCE_ID [COMMAND...]
+#
+# Lab machines have no public address and no key pair. AWS checks our login and
+# opens a tunnel to port 22; sshd then accepts only a certificate signed by our
+# CA. Standard input and output pass through, so this also copies files:
+#
+#   scripts/lab-ssh.sh INSTANCE_ID 'cat > notes.txt' < notes.txt
+#
+# Each run makes its own key and certificate and deletes them at the end. To use
+# one certificate for several runs, make it first and name its folder:
+#
+#   scripts/lab-ssh.sh --make-login DIR [VALIDITY]
+#   LAB_SSH_DIR=DIR scripts/lab-ssh.sh INSTANCE_ID [COMMAND...]
+set -euo pipefail
+umask 077 # the files below are for us only
+
+export AWS_REGION=us-east-1
+
+# make_login DIR VALIDITY: writes DIR/key and its certificate, DIR/key-cert.pub
+make_login() {
+    local dir=$1 validity=$2
+    ssh-keygen -q -t ed25519 -N '' -C lab-ssh -f "$dir/key"
+
+    # The CA key is on this machine only for as long as signing takes
+    aws ssm get-parameter --name /no-way-out/ssh-ca --with-decryption \
+        --query Parameter.Value --output text >"$dir/ca"
+    # 'clear' takes away every extra right, such as port forwarding
+    ssh-keygen -q -s "$dir/ca" -I lab-ssh -n range -V "$validity" \
+        -O clear -O permit-pty "$dir/key.pub"
+    rm -f "$dir/ca"
+}
+
+# One hour, like an AWS session. The machine checks these times with its own
+# clock, so the certificate starts five minutes ago in case that clock is behind.
+validity=-5m:+1h
+
+if [ "${1:-}" = --make-login ]; then
+    dir=${2:?usage: lab-ssh.sh --make-login DIR [VALIDITY]}
+    trap 'rm -f "$dir/ca"' EXIT
+    make_login "$dir" "${3:-$validity}"
+    exit
+fi
+
+instance=${1:?usage: lab-ssh.sh INSTANCE_ID [COMMAND...]}
+shift
+
+if [ -n "${LAB_SSH_DIR:-}" ]; then
+    dir=$LAB_SSH_DIR
+else
+    # /dev/shm is memory, so the keys never reach a disk
+    base=/dev/shm
+    [ -w "$base" ] || base=${TMPDIR:-/tmp}
+    dir=$(mktemp -d "$base/lab-ssh.XXXXXX")
+    trap 'rm -rf "$dir"' EXIT
+    make_login "$dir" "$validity"
+fi
+
+options=(
+    -F none # skip our own ssh settings and the system's
+    -i "$dir/key"
+    -o IdentitiesOnly=yes # never offer other keys, from ~/.ssh or an agent
+    -o IdentityAgent=none
+    -o ClearAllForwardings=yes
+    -o BatchMode=yes # fail instead of asking a question
+
+    # Trust the host key we see first, then insist on it. The file is new for
+    # each run, and the instance ID stands in for the host name.
+    -o StrictHostKeyChecking=accept-new
+    -o UserKnownHostsFile="$dir/known_hosts"
+    -o GlobalKnownHostsFile=none
+    -o UpdateHostKeys=no
+
+    # Give up on a tunnel that opens but leads nowhere, or that dies later
+    -o ConnectTimeout=20
+    -o ServerAliveInterval=15
+
+    -o ProxyCommand="aws ec2-instance-connect open-tunnel --instance-id %h"
+)
+
+# Not exec: this shell must stay to delete the login afterwards
+ssh "${options[@]}" -l range "$instance" "$@"
