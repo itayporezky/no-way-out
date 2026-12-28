@@ -6,11 +6,15 @@ email. After that, only `range-admin` changes it.
 
 | Role | Used by | May do | Session |
 |---|---|---|---|
-| `range-read` | owner | read everything except parameter values and state files | 1 hour |
+| `range-read` | owner | see EC2 settings and this project's buckets, roles and budget, and read data files | 1 hour |
 | `range-operator` | owner with MFA, later GitHub `main` | build and delete labs and images | 2 hours |
 | `range-admin` | owner with MFA | everything (bootstrap, control, listener) | 1 hour |
 
 `range-admin` is not limited. That is the price of never going back to root.
+
+The account also holds older things that have nothing to do with this project.
+Never import them into this state: that changes their tags, and the last step
+below would delete them.
 
 You need AWS CLI 2.32 or newer, OpenTofu 1.12 or newer, and `jq`.
 
@@ -48,12 +52,11 @@ rm first.tfplan
 ```
 
 If it says the role `AWSServiceRoleForEC2InstanceConnect` already exists, someone
-has used an Instance Connect Endpoint in this account before. Adopt it, then
-plan and apply again:
+has used an Instance Connect Endpoint in this account before. Use that role as it
+is, then plan and apply again:
 
 ```bash
-tofu import aws_iam_service_linked_role.instance_connect \
-  "$(aws iam get-role --role-name AWSServiceRoleForEC2InstanceConnect --query Role.Arn --output text)"
+echo 'create_instance_connect_role = false' >> local.auto.tfvars
 ```
 
 Save the bucket names for the other layers. If `config.local.json` already
@@ -94,10 +97,13 @@ the 12-digit account ID, which is under the account name in the console.
 export AWS_PROFILE=range-admin
 rm backend_override.tf
 tofu init -migrate-state \
-  -backend-config="bucket=$(jq -r .state_bucket ../../config.local.json)"
-tofu plan                                # must say "No changes"
-rm terraform.tfstate*                    # the local copy is no longer used
+  -backend-config="bucket=$(jq -r .state_bucket ../../config.local.json)" &&
+  tofu plan -detailed-exitcode &&        # must say "No changes"
+  rm terraform.tfstate*                  # the local copy is no longer used
 ```
+
+Until the plan says "No changes", the local file may be the only copy of the
+state. The `&&` keeps it if a step fails or the plan finds changes.
 
 ### 6. Leave root
 
@@ -156,7 +162,11 @@ gh api repos/OWNER/REPO --jq \
   '"repo:\(.owner.login)@\(.owner.id)/\(.name)@\(.id):ref:refs/heads/main"'
 ```
 
-Add it to `local.auto.tfvars` as `github_subject = "..."` and apply as above.
+Add it to `local.auto.tfvars` as `github_subject = "..."` and apply as above. An
+account can have only one identity provider for GitHub. If the apply says it
+already exists, add `create_github_provider = false` and apply again. The older
+provider must list `sts.amazonaws.com` as an audience.
+
 Jobs that use a GitHub environment, and workflows started by `pull_request`, have
 a different subject and are refused. Never use `pull_request_target` in this
 repository: it runs as `main`, so it could use the role. Before relying on the
@@ -174,10 +184,12 @@ subject, compare it with the `sub` in a real token.
 - Lab machines need `metadata_options { http_endpoint = "disabled" }`. The planted
   `metadata-on` leak will need its own exception when that phase is built.
 - Disks must be `gp3` and at most 30 GB. Set both `volume_type` and `volume_size`
-  in `root_block_device`.
+  in `root_block_device`. Leave `iops` and `throughput` out: more than the free
+  3000 and 125 is refused.
 - `instance_initiated_shutdown_behavior` may only be `"terminate"`. No other
   attribute of a running machine can be changed. Replace the machine instead.
-- No key pairs, launch templates or instance profiles.
+- No key pairs, launch templates, instance profiles or existing network interfaces.
+- Launch only public images, or private ones that carry our tags.
 - To make an image, use `aws ec2 create-image` and tag both `image` and
   `snapshot`. The provider's `aws_ami_from_instance` does not tag the snapshot.
 - Find Ubuntu images with `aws_ami`, not with AWS's public SSM parameters.
@@ -294,18 +306,28 @@ aws login --profile no-way-out-root
 export AWS_PROFILE=no-way-out-root
 
 # 1. Bring the state back to a local file, because its bucket is about to go
-tofu init -reconfigure -backend-config="bucket=$(jq -r .state_bucket ../../config.local.json)"
-printf 'terraform {\n  backend "local" {}\n}\n' > backend_override.tf
-tofu init -migrate-state
+tofu init -reconfigure -backend-config="bucket=$(jq -r .state_bucket ../../config.local.json)" &&
+  printf 'terraform {\n  backend "local" {}\n}\n' > backend_override.tf &&
+  tofu init -migrate-state
+tofu state list                          # must list the buckets, users and roles
+```
 
-# 2. Allow full buckets to be deleted, then delete. This erases all saved evidence.
-tofu apply   -var empty_buckets_on_destroy=true
-tofu destroy -var empty_buckets_on_destroy=true
+Go on only if the list is complete. Next, allow full buckets to be deleted, then
+delete everything. This erases all saved evidence.
 
-# 3. The SSH CA key was made by a script, so OpenTofu does not know about it
+```bash
+tofu apply -var empty_buckets_on_destroy=true &&
+  tofu destroy -var empty_buckets_on_destroy=true
+```
+
+If this stops half way, fix the cause and run it again. The local state file is
+now the only record of what is left, so go on only after "Destroy complete!".
+
+```bash
+# The SSH CA key was made by a script, so OpenTofu does not know about it
 aws ssm delete-parameter --region us-east-1 --name /no-way-out/ssh-ca
 
-# 4. Local leftovers
+# Local leftovers
 rm backend_override.tf terraform.tfstate* local.auto.tfvars
 aws logout --profile no-way-out-owner
 aws logout --profile no-way-out-root

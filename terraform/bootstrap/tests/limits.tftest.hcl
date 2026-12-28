@@ -3,8 +3,13 @@
 
 mock_provider "aws" {}
 
+# Every variable is set here, because 'tofu test' also reads local.auto.tfvars
 variables {
-  budget_email = "nobody@example.com"
+  budget_email                 = "nobody@example.com"
+  github_subject               = null
+  create_github_provider       = true
+  create_instance_connect_role = true
+  empty_buckets_on_destroy     = false
 }
 
 run "without_a_repository" {
@@ -45,6 +50,14 @@ run "without_a_repository" {
       if strcontains(jsonencode(s.Resource), ":volume/")
     ] == [["gp3", "30"]]
     error_message = "Disks must be gp3 and at most 30 GB."
+  }
+
+  assert {
+    condition = [
+      for s in jsondecode(aws_iam_role_policy.operator.policy).Statement :
+      s.Condition.NumericLessThanEqualsIfExists if strcontains(jsonencode(s.Resource), ":volume/")
+    ] == [{ "ec2:VolumeIops" = "3000", "ec2:VolumeThroughput" = "125" }]
+    error_message = "Disks must not be faster than what gp3 includes for free."
   }
 
   assert {
@@ -122,6 +135,44 @@ run "without_a_repository" {
     error_message = "The operator must get no IAM, role or catch-all permission."
   }
 
+  # The account holds older images and network interfaces that are not ours
+  assert {
+    condition = alltrue([
+      for s in jsondecode(aws_iam_role_policy.operator.policy).Statement :
+      try(s.Condition.Bool["ec2:Public"], "") == "true"
+      || try(s.Condition.StringEquals["aws:ResourceTag/project"], "") == "no-way-out"
+      if s.Effect == "Allow" && strcontains(jsonencode(s.Resource), "::image/")
+    ])
+    error_message = "The operator may only launch public images and our own."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in jsondecode(aws_iam_role_policy.operator.policy).Statement :
+      s.Effect == "Deny" && s.Action == "ec2:RunInstances" && endswith(s.Resource, ":network-interface/eni-*")
+      if s.Sid == "DenyExistingInterfaces"
+    ])
+    error_message = "The operator must not launch with an existing network interface."
+  }
+
+  assert {
+    condition = alltrue([
+      for policy in [aws_iam_role_policy.operator.policy, aws_iam_role_policy.read_no_secrets.policy] : anytrue([
+        for s in jsondecode(policy).Statement :
+        s.Effect == "Deny" && s.Condition.StringNotEquals["aws:ResourceTag/project"] == "no-way-out"
+        if s.Action == "ec2:DescribeInstanceAttribute"
+      ])
+    ])
+    error_message = "Startup scripts of machines that are not ours must stay unreadable."
+  }
+
+  assert {
+    condition = [
+      for s in jsondecode(aws_iam_role_policy.read.policy).Statement : s.Sid if s.Resource == "*"
+    ] == ["SeeEc2"]
+    error_message = "Except for EC2 settings, range-read may only see this project."
+  }
+
   # IAM's limit for the inline policies of one role
   assert {
     condition     = length(aws_iam_role_policy.operator.policy) < 10240
@@ -143,6 +194,30 @@ run "with_a_repository" {
         "token.actions.githubusercontent.com:sub" = "repo:example@1/no-way-out@2:ref:refs/heads/main"
     }]
     error_message = "GitHub must match one exact subject and audience."
+  }
+}
+
+# What an older project made is used as it is, never managed or deleted
+run "with_an_older_github_provider_and_role" {
+  variables {
+    github_subject               = "repo:example@1/no-way-out@2:ref:refs/heads/main"
+    create_github_provider       = false
+    create_instance_connect_role = false
+  }
+
+  assert {
+    condition = (length(aws_iam_openid_connect_provider.github) == 0
+    && length(aws_iam_service_linked_role.instance_connect) == 0)
+    error_message = "Things that already exist in the account must not be managed here."
+  }
+
+  assert {
+    condition = [
+      for s in jsondecode(aws_iam_role.operator.assume_role_policy).Statement :
+      endswith(s.Principal.Federated, ":oidc-provider/token.actions.githubusercontent.com")
+      if s.Action == "sts:AssumeRoleWithWebIdentity"
+    ] == [true]
+    error_message = "GitHub must be able to log in through the older provider."
   }
 }
 

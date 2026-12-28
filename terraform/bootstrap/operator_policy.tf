@@ -87,7 +87,8 @@ locals {
     },
     {
       # Disk limits are about cost: the account's vCPU limit does not cover disks,
-      # and io1 and io2 disks can cost far more than the machine.
+      # and io1 and io2 disks can cost far more than the machine. So can extra gp3
+      # speed: 3000 IOPS and 125 MiB/s are included in the price.
       Sid      = "LaunchWithSmallTaggedDisk"
       Effect   = "Allow"
       Action   = "ec2:RunInstances"
@@ -95,6 +96,11 @@ locals {
       Condition = {
         StringEquals          = merge(local.new_tags, { "ec2:VolumeType" = "gp3" })
         NumericLessThanEquals = { "ec2:VolumeSize" = "30" }
+        # IfExists, because a launch that does not ask for a speed may not send one
+        NumericLessThanEqualsIfExists = {
+          "ec2:VolumeIops"       = "3000"
+          "ec2:VolumeThroughput" = "125"
+        }
       }
     },
 
@@ -194,17 +200,29 @@ locals {
     # --- Cannot be limited by tag
 
     {
-      # - image: public Ubuntu images do not carry our tags.
-      # - network-interface: AWS makes one for each machine, and the AWS provider
-      #   cannot tag it in the call that creates it.
-      # Both are still limited: the subnet and security group must carry our tags.
-      Sid    = "UntaggedPartsOfALaunch"
-      Effect = "Allow"
-      Action = "ec2:RunInstances"
-      Resource = [
-        "${local.ec2}:network-interface/*",
-        "arn:aws:ec2:us-east-1::image/*",
-      ]
+      # AWS makes a network interface for each machine, and the AWS provider cannot
+      # tag it in the call that creates it. The subnet and security group must
+      # still carry our tags. DenyExistingInterfaces below covers older interfaces.
+      Sid      = "NetworkInterfaceOfALaunch"
+      Effect   = "Allow"
+      Action   = "ec2:RunInstances"
+      Resource = "${local.ec2}:network-interface/*"
+    },
+    {
+      # Public Ubuntu images do not carry our tags
+      Sid       = "LaunchPublicImage"
+      Effect    = "Allow"
+      Action    = "ec2:RunInstances"
+      Resource  = "arn:aws:ec2:us-east-1::image/*"
+      Condition = { Bool = { "ec2:Public" = "true" } }
+    },
+    {
+      # Private images must be ours. The account may hold older ones.
+      Sid       = "LaunchOwnImage"
+      Effect    = "Allow"
+      Action    = "ec2:RunInstances"
+      Resource  = "arn:aws:ec2:us-east-1::image/*"
+      Condition = { StringEquals = local.existing_tags }
     },
     {
       # Here only because AWS lists it as needed to create an Instance Connect
@@ -225,7 +243,8 @@ locals {
       Resource = "${local.ec2}:dhcp-options/default"
     },
     {
-      # EC2 Describe actions support no resource limits. They only read settings.
+      # Most EC2 Describe actions support no resource limits. They read settings.
+      # The two that read startup scripts are denied below.
       Sid      = "SeeEc2"
       Effect   = "Allow"
       Action   = "ec2:Describe*"
@@ -280,6 +299,14 @@ locals {
     # --- Hard stops. A Deny wins over any Allow added later by mistake.
 
     {
+      # A new interface is checked as "network-interface/*", an existing one by its
+      # ID. An existing one could put a machine in the listener's or an older network.
+      Sid      = "DenyExistingInterfaces"
+      Effect   = "Deny"
+      Action   = "ec2:RunInstances"
+      Resource = "${local.ec2}:network-interface/eni-*"
+    },
+    {
       Sid       = "DenyOtherRegions"
       Effect    = "Deny"
       Action    = "*"
@@ -308,6 +335,6 @@ resource "aws_iam_role_policy" "operator" {
 
   policy = jsonencode({
     Version   = "2012-10-17"
-    Statement = concat(local.create_statements, local.operator_statements)
+    Statement = concat(local.create_statements, local.operator_statements, local.deny_other_user_data)
   })
 }

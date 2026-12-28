@@ -23,6 +23,21 @@ variable "github_subject" {
   }
 }
 
+# Both below are one per account. If something older already made one, use it as it
+# is. Importing it would change its tags, and the final destroy would delete it.
+
+variable "create_github_provider" {
+  description = "Set to false if the account already has an identity provider for GitHub Actions."
+  type        = bool
+  default     = true
+}
+
+variable "create_instance_connect_role" {
+  description = "Set to false if the account already has AWSServiceRoleForEC2InstanceConnect."
+  type        = bool
+  default     = true
+}
+
 variable "empty_buckets_on_destroy" {
   description = "Set to true only for the final cleanup. It lets destroy delete buckets that still hold files."
   type        = bool
