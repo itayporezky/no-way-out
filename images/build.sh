@@ -245,7 +245,9 @@ image_ready=yes
 log "the image is ready"
 echo "$image"
 
-# Keep this image and the one before it
+# Keep this image and the one before it. Ctrl-C has to wait: between deleting an
+# image and its snapshot, it would leave a snapshot that no later build looks for.
+trap '' INT TERM HUP PIPE
 for old in $(aws ec2 describe-images --owners self --output text \
     --filters Name=tag:project,Values=no-way-out Name=tag:layer,Values=image Name=tag:image,Values=base \
     --query "sort_by(Images,&CreationDate)[:-2].Tags[] | [?Key=='build'].Value"); do

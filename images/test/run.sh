@@ -47,6 +47,10 @@ for call in create-vpc wait run-instances create-image; do
     expect "interrupt $call" 130 ""
 done
 
+# Too late to stop: the new image is ready, and the old one must go completely
+expect "interrupt delete-snapshot" 0 "ami-1 snap-1"
+grep -qx old-snapshots "$work/state/deleted"
+
 expect "vpc stays" 1 "ami-1 snap-1 vpc-1"
 grep -q "STILL THERE.*vpc-1" "$work/err"
 expect "expired" 1 "i-1 igw-1 rtb-1 sg-1 subnet-1 vpc-1"
