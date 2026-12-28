@@ -299,8 +299,18 @@ aws ec2 delete-vpc --vpc-id "$vpc"
 
 ## Remove everything
 
-Destroy the lab, image, listener and control layers first. The last step needs
-root, because `range-admin` cannot finish deleting itself.
+Destroy the lab, listener and control layers first. The base images were made by a
+script, so OpenTofu does not know about them. Delete them and their snapshots:
+
+```bash
+export AWS_PROFILE=range-operator
+for image in $(aws ec2 describe-images --owners self --query 'Images[].ImageId' --output text \
+  --filters Name=tag:project,Values=no-way-out Name=tag:layer,Values=image); do
+  aws ec2 deregister-image --image-id "$image" --delete-associated-snapshots
+done
+```
+
+The last step needs root, because `range-admin` cannot finish deleting itself.
 
 ```bash
 cd terraform/bootstrap
