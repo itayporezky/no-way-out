@@ -9,11 +9,14 @@ useDefault = true
 # An account ID is not a password, but this repository is meant to be shown
 # publicly and the ID tells a reader exactly which account to aim at. Matches:
 #   arn:aws:iam::<ID>:role/name
-#   account_id = "<ID>", "AccountId": "<ID>", allowed_account_ids = ["<ID>"]
+#   account_id = "<ID>", "Account": "<ID>", --account-id <ID>
+#   allowed_account_ids = ["<ID>"], also when example IDs come first in the list
+# Not matched: an ID with other words between it and "account", such as the
+# default of a Terraform variable, or an ID inside a bucket name.
 [[rules]]
 id = "aws-account-id"
 description = "AWS account ID"
-regex = '''(?i)(?:arn:aws[a-z-]*:[a-z0-9-]*:[a-z0-9-]*:|account_?ids?["']?\s*[:=]+\s*\[?\s*["']?)([0-9]{12})\b'''
+regex = '''(?i)(?:arn:aws[a-z-]*:[a-z0-9-]*:[a-z0-9-]*:|account(?:[_-]?ids?)?["'\s:=\[]+(?:123456789012["',\s]+)*)([0-9]{12})\b'''
 secretGroup = 1
 keywords = ["arn:aws", "account"]
 
