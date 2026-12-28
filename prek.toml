@@ -1,0 +1,36 @@
+# Git hooks, run by prek (https://prek.j178.dev). Install them with `just hooks`.
+# pre-commit: file hygiene, secret scanning, formatting and lint of the staged
+# files. pre-push: `just check test` on the whole repository.
+minimum_prek_version = "0.5.11"
+default_install_hook_types = ["pre-commit", "pre-push"]
+default_stages = ["pre-commit"]
+
+[[repos]]
+repo = "builtin"
+hooks = [
+  { id = "trailing-whitespace", args = ["--markdown-linebreak-ext=md"] },
+  { id = "end-of-file-fixer" },
+  { id = "mixed-line-ending", args = ["--fix=lf"] },
+  { id = "check-merge-conflict" },
+  { id = "check-case-conflict" },
+  { id = "check-added-large-files", args = ["--maxkb=1024"] },
+  { id = "check-yaml" },
+  { id = "check-toml" },
+  { id = "check-executables-have-shebangs" },
+  { id = "check-shebang-scripts-are-executable" },
+]
+
+[[repos]]
+repo = "local"
+hooks = [
+  # .gitignore already skips these; this stops `git add --force`. State and plan
+  # files hold every value in plain text, including secrets.
+  { id = "private-files", name = "no state, plan, key or local settings files", language = "fail", entry = "These files must never be committed: git rm --cached <file>", files = '\.tfstate(\.|$)|(^|[/.])tfplan$|\.(pem|key)$|(^|/)id_(rsa|ecdsa|ed25519)$|(^|/)config\.local\.json$' },
+  # .gitleaks.toml has the rules and what they let through.
+  { id = "gitleaks", name = "no secrets", language = "system", entry = "scripts/tool.sh gitleaks git --pre-commit --staged --redact --no-banner --verbose", pass_filenames = false, always_run = true },
+  { id = "tofu-fmt", name = "tofu fmt", language = "system", entry = "scripts/tool.sh tofu fmt", files = '\.(tf|tfvars|tftest\.hcl)$' },
+  { id = "gofmt", name = "gofmt", language = "system", entry = "gofmt -w", types = ["go"] },
+  { id = "shellcheck", name = "shellcheck", language = "system", entry = "scripts/tool.sh shellcheck", types = ["shell"] },
+  { id = "actionlint", name = "actionlint", language = "system", entry = 'scripts/tool.sh actionlint -shellcheck "scripts/tool.sh shellcheck"', files = '^\.github/workflows/' },
+  { id = "check-test", name = "just check test", language = "system", entry = "just check test", pass_filenames = false, always_run = true, stages = ["pre-push"] },
+]
