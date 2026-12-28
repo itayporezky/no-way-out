@@ -38,6 +38,12 @@ load_session() {
 
 minutes_left() { echo $(((session_end - $(date +%s)) / 60)); }
 
+# Each of these steps can take about 11 minutes if everything is slow, and the
+# session must then still last long enough to delete the lab.
+need_time_for() {
+    [ "$(minutes_left)" -ge 20 ] || die "not enough session time left for $1"
+}
+
 # ------------------------------------------------------------------- Results
 
 # check NAME pass|fail|info DETAIL. 'info' is worth knowing but cannot fail.
@@ -177,8 +183,13 @@ finish() {
         say "deleting the lab, this takes some minutes"
         # -lock=false: only this script uses this state file, and a lock left by a
         # killed apply must not stop the cleanup
-        run_tofu 12m destroy -auto-approve -input=false -no-color -lock=false \
-            >>"$run/tofu.log" 2>&1 || say "OpenTofu could not delete everything, trying by tag"
+        if run_tofu 12m destroy -auto-approve -input=false -no-color -lock=false \
+            >>"$run/tofu.log" 2>&1; then
+            check "OpenTofu deletes the lab" pass "without help"
+        else
+            # A failure even if deleting by tag works next: later labs rely on this
+            check "OpenTofu deletes the lab" fail "see $run/tofu.log. Trying by tag"
+        fi
         check_nothing_left
     fi
     write_result
@@ -193,8 +204,11 @@ ssh_as() {
     LAB_SSH_DIR=$logins/$1 timeout "$2" scripts/lab-ssh.sh "${@:3}"
 }
 
+signer() { ssh-keygen -Lf "$logins/$1/key-cert.pub" | grep 'Signing CA:'; }
+
 # Four logins: one good, three that must be refused
 make_logins() {
+    local right wrong
     mkdir "$logins"/{valid,expired,wrong-ca,no-certificate}
     scripts/lab-ssh.sh --make-login "$logins/valid"
     # Far enough in the past that a clock difference cannot make it valid
@@ -206,6 +220,11 @@ make_logins() {
     ssh-keygen -q -t ed25519 -N '' -f "$logins/wrong-ca/ca"
     ssh-keygen -q -s "$logins/wrong-ca/ca" -I wrong-ca -n range -V -5m:+1h \
         "$logins/wrong-ca/key.pub"
+    # sshd's log does not mention an unknown CA. So make sure here that this
+    # certificate exists and that another CA signed it.
+    right=$(signer valid)
+    wrong=$(signer wrong-ca)
+    [ "$right" != "$wrong" ] || die "the wrong CA is the right one"
 }
 
 # wait_for_login ID: prints the machine's clock at the first login that works
@@ -242,10 +261,17 @@ expect_refusal() {
 
 # test_login ID: returns 1 if nobody can get in
 test_login() {
-    local id=$1 launched clock host_key reason
-    launched=$(aws ec2 describe-instances --instance-ids "$id" \
-        --query 'Reservations[0].Instances[0].LaunchTime' --output text) ||
+    local id=$1 facts launched metadata clock host_key log reason
+    facts=$(aws ec2 describe-instances --instance-ids "$id" --output text --query \
+        'Reservations[0].Instances[0].[LaunchTime, MetadataOptions.HttpEndpoint]') ||
         die "cannot read the launch time of $id"
+    read -r launched metadata <<<"$facts"
+
+    if [ "$metadata" = disabled ]; then
+        check "machine $n has metadata off" pass "AWS says: disabled"
+    else
+        check "machine $n has metadata off" fail "AWS says: $metadata"
+    fi
 
     if ! clock=$(wait_for_login "$id"); then
         check "machine $n accepts a valid certificate" fail "no login within 5 minutes"
@@ -255,11 +281,6 @@ test_login() {
         return 1
     fi
     check "machine $n accepts a valid certificate" pass "$id"
-
-    # A machine that powers off is deleted. This one does so in an hour even if this
-    # script is killed and never cleans up.
-    ssh_as valid 30 "$id" sudo -n shutdown -P +60 >>"$run/ssh.log" 2>&1 </dev/null ||
-        check "machine $n can power itself off" fail "see $run/ssh.log"
 
     host_key=$(grep "^$id " "$logins/valid/known_hosts" | ssh-keygen -lf - | awk '{print $2}')
     # Launch time and machine clock are both Amazon's, so ours does not matter.
@@ -273,13 +294,20 @@ test_login() {
     expect_refusal expired "$id"
     expect_refusal wrong-ca "$id"
 
-    # Shows that sshd was still accepting logins, and why it refused the old one
-    if reason=$(ssh_as valid 30 "$id" \
-        "sudo -n journalctl -u ssh -o cat --no-pager | grep -m 1 'Certificate invalid' || true" \
+    # Logging in again shows that sshd still worked while it refused the others
+    if ! log=$(ssh_as valid 30 "$id" sudo -n journalctl -u ssh -o cat --no-pager \
         2>>"$run/ssh.log" </dev/null); then
-        check "machine $n still accepts the valid one" pass "sshd's log: ${reason:-no reason found}"
-    else
         check "machine $n still accepts the valid one" fail "login failed after the refusals"
+        return
+    fi
+    check "machine $n still accepts the valid one" pass "after the refusals"
+
+    # "Permission denied" alone could also mean that no certificate was sent
+    reason=$(grep -m 1 'Certificate invalid' <<<"$log") || reason="no reason in sshd's log"
+    if [[ $reason == *"Certificate invalid: expired"* ]]; then
+        check "machine $n refused the old one for its age" pass "$reason"
+    else
+        check "machine $n refused the old one for its age" fail "$reason"
     fi
 }
 
@@ -335,8 +363,10 @@ test_inside() {
         # curl prints HTTP 000 when it got no reply. AWS says 403 means "off".
         metadata-*:*"HTTP 000"* | metadata-*:*"HTTP 403"*) check "$name gives nothing" pass "$seen" ;;
         metadata-*) check "$name gives nothing" fail "$seen" ;;
-        dns-*:silent*) check "$name gets no answer" pass "$seen" ;;
-        dns-*) check "$name gets no answer" fail "$seen" ;;
+        dns-*:answered*) check "$name gets no answer" fail "$seen" ;;
+        # The machine has no IPv6 at all, so this is silent whether DNS is on or off
+        dns-ipv6:*) check "$name gets no answer, but proves nothing" info "$seen" ;;
+        dns-*) check "$name gets no answer" pass "$seen" ;;
         internet:*"connections: 0"*) check "no way to the internet" pass "$seen" ;;
         internet:*) check "no way to the internet" fail "$seen" ;;
         time:*) check "AWS time address, an accepted exception" info "$seen" ;;
@@ -383,7 +413,9 @@ test_dns_on() {
     stop=$((SECONDS + 180)) # a running machine may not see the change at once
     while true; do
         answers=$(look_inside "$id" "$dns_address" "$public_address" | grep '^dns-') || true
-        if grep -q $'^dns-network\tanswered NOERROR' <<<"$answers"; then
+        # Both IPv4 addresses, because both were silent before
+        if grep -q $'^dns-network\tanswered NOERROR' <<<"$answers" &&
+            grep -q $'^dns-link-local\tanswered NOERROR' <<<"$answers"; then
             check "with leak=dns-on the DNS check gets an answer" pass "$(tr '\t\n' ' ;' <<<"$answers")"
             return
         fi
@@ -400,6 +432,7 @@ if [ "${1:-}" = cleanup ]; then
     [[ $lab_id =~ ^exp01-[0-9-]+$ ]] || die "$lab_id is not a lab made by this script"
     run=$PWD/runs/$lab_id
     mkdir -p "$run"
+    rm -rf "/dev/shm/$lab_id" # the login keys, if the script was killed
     load_session
     sweep || die "something is still left, see above"
     say "nothing left of $lab_id"
@@ -445,9 +478,8 @@ mkdir -p "$TF_PLUGIN_CACHE_DIR"
 complete=false
 lab_started=false
 n=0
-base=/dev/shm # memory, so the keys never reach a disk
-[ -w "$base" ] || base=${TMPDIR:-/tmp}
-logins=$(mktemp -d "$base/exp01.XXXXXX")
+logins=/dev/shm/$lab_id # memory, so the keys never reach a disk
+mkdir "$logins"
 exec 3>&1 4>&2 # so that 'finish' can always write to the terminal
 trap finish EXIT
 trap 'exit 130' INT
@@ -469,8 +501,7 @@ apply 12m
 dns_address=$(run_tofu 1m output -raw aws_dns_address)
 
 for n in $(seq "$machines"); do
-    # Replacing takes about 4 minutes and deleting the lab must still fit after it
-    [ "$(minutes_left)" -ge 20 ] || die "not enough session time left for machine $n"
+    need_time_for "machine $n"
     if [ "$n" -gt 1 ]; then
         say "replacing the machine"
         apply 6m -replace='aws_instance.machine["ai"]'
@@ -496,5 +527,6 @@ fi
 [ "$reachable" = "$id" ] || die "the last machine cannot be reached, so nothing can be tested inside"
 test_inside "$id"
 test_copy "$id"
+need_time_for "turning DNS on"
 test_dns_on "$id"
 complete=true

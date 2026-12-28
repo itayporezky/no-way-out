@@ -34,7 +34,8 @@ If the script itself is killed, or the session ends too early:
 AWS_PROFILE=range-operator experiments/01-sealed-machine.sh cleanup LAB_ID
 ```
 
-Every machine we could log in to also deletes itself after an hour.
+A forgotten machine also powers itself off 130 minutes after it started, which
+the image arranges, and AWS then deletes it. Its network stays until the cleanup.
 
 ## How to read the result
 
@@ -44,16 +45,21 @@ The summary has one line per check. `runs/LAB_ID/` keeps it, together with
 - **Accepts a valid certificate** must pass 5 times out of 5. If the first machine
   fails, the script prints its boot messages and stops.
 - **Refuses** passes only if sshd itself said "permission denied". A broken tunnel
-  also ends without a login, but proves nothing, so it counts as a failure.
+  also ends without a login, but proves nothing, so it counts as a failure. For the
+  expired certificate, sshd's own log must also give its age as the reason.
 - **Gets no answer** (DNS): any reply fails, even an error code, because it shows
-  that the server is there. The check with DNS on must then get an answer.
-  Otherwise the silence before it means nothing.
-- **Metadata gives nothing**: no reply, or HTTP 403, which AWS documents as "turned
-  off". The exact answer is in the line.
+  that the server is there. With DNS on, both IPv4 addresses must then answer.
+  Otherwise the silence before it means nothing. The IPv6 address is only recorded:
+  the machine has no IPv6, so it is silent either way.
+- **Has metadata off** is what AWS says about the machine. **Metadata gives nothing**
+  is what the machine sees: no reply, or HTTP 403, which AWS documents as "not
+  allowed or turned off". The exact answer is in the line.
 - **AWS time address** is only recorded. AWS documents no way to turn it off, so it is an
   accepted exception.
 - **Seconds from launch to login**: ignore the first number. That machine starts
   together with the endpoint and has to wait for it.
+- **OpenTofu deletes the lab** fails if the normal way of deleting did not work, even
+  if the script then deleted everything by tag. Later labs depend on it.
 - **Copy speed** has no pass mark. AWS says it slows down large transfers through
   the endpoint.
 
