@@ -15,6 +15,7 @@ output "operator_role_arn" {
 
 # 'aws login' and OpenTofu cannot ask for an MFA code. So the CLI asks, in the
 # *-mfa profiles, and the plain profiles pass its temporary keys on to any tool.
+# One hour is the most AWS gives a role that is reached from an 'aws login' session.
 output "aws_config" {
   description = "Profiles to add to ~/.aws/config."
   value       = <<-EOT
@@ -28,7 +29,7 @@ output "aws_config" {
     role_arn = ${role.arn}
     source_profile = no-way-out-owner
     mfa_serial = arn:aws:iam::${data.aws_caller_identity.current.account_id}:mfa/${var.mfa_device_name}
-    duration_seconds = ${role.max_session_duration}
+    duration_seconds = 3600
     region = us-east-1
 
     [profile range-${name}]
