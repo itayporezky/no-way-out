@@ -11,9 +11,6 @@ locals {
 
   ec2 = "arn:aws:ec2:us-east-1:${data.aws_caller_identity.current.account_id}"
 
-  # Images and snapshots have no account ID in their ARN
-  ec2_images = "arn:aws:ec2:us-east-1::"
-
   # Tags sent with the call, for things being created
   new_tags = {
     "aws:RequestTag/project" = "no-way-out"
@@ -26,17 +23,31 @@ locals {
     "aws:ResourceTag/layer"   = local.operator_layers
   }
 
-  create_actions = [
-    "AuthorizeSecurityGroupEgress",
-    "AuthorizeSecurityGroupIngress",
-    "CreateDhcpOptions",
-    "CreateImage",
-    "CreateInstanceConnectEndpoint",
-    "CreateInternetGateway",
-    "CreateRouteTable",
-    "CreateSecurityGroup",
-    "CreateSubnet",
-    "CreateVpc",
+  # Each call that creates something, and the kinds of thing it creates
+  creates = {
+    AuthorizeSecurityGroupEgress  = ["security-group-rule"]
+    AuthorizeSecurityGroupIngress = ["security-group-rule"]
+    CreateDhcpOptions             = ["dhcp-options"]
+    CreateImage                   = ["image", "snapshot"]
+    CreateInstanceConnectEndpoint = ["instance-connect-endpoint"]
+    CreateInternetGateway         = ["internet-gateway"]
+    CreateRouteTable              = ["route-table"]
+    CreateSecurityGroup           = ["security-group"]
+    CreateSubnet                  = ["subnet"]
+    CreateVpc                     = ["vpc"]
+  }
+
+  # One statement per call, so the tags sent for a new thing never count as
+  # permission to use the existing network or firewall it goes into.
+  create_statements = [
+    for action, kinds in local.creates : {
+      Sid    = "Tagged${action}"
+      Effect = "Allow"
+      Action = "ec2:${action}"
+      # The account part is * because images and snapshots have none in their ARN
+      Resource  = [for kind in kinds : "arn:aws:ec2:us-east-1:*:${kind}/*"]
+      Condition = { StringEquals = local.new_tags }
+    }
   ]
 
   operator_statements = [
@@ -75,33 +86,20 @@ locals {
       }
     },
     {
-      Sid       = "LaunchWithTaggedDisk"
-      Effect    = "Allow"
-      Action    = "ec2:RunInstances"
-      Resource  = "${local.ec2}:volume/*"
-      Condition = { StringEquals = local.new_tags }
+      # Disk limits are about cost: the account's vCPU limit does not cover disks,
+      # and io1 and io2 disks can cost far more than the machine.
+      Sid      = "LaunchWithSmallTaggedDisk"
+      Effect   = "Allow"
+      Action   = "ec2:RunInstances"
+      Resource = "${local.ec2}:volume/*"
+      Condition = {
+        StringEquals          = merge(local.new_tags, { "ec2:VolumeType" = "gp3" })
+        NumericLessThanEquals = { "ec2:VolumeSize" = "30" }
+      }
     },
 
-    # --- Creating networks and images, and tagging them
+    # --- Creating networks and images (create_statements above), and tagging them
 
-    {
-      Sid    = "CreateOnlyWithTags"
-      Effect = "Allow"
-      Action = [for name in local.create_actions : "ec2:${name}"]
-      Resource = [
-        "${local.ec2}:dhcp-options/*",
-        "${local.ec2}:instance-connect-endpoint/*",
-        "${local.ec2}:internet-gateway/*",
-        "${local.ec2}:route-table/*",
-        "${local.ec2}:security-group/*",
-        "${local.ec2}:security-group-rule/*",
-        "${local.ec2}:subnet/*",
-        "${local.ec2}:vpc/*",
-        "${local.ec2_images}image/*",
-        "${local.ec2_images}snapshot/*",
-      ]
-      Condition = { StringEquals = local.new_tags }
-    },
     {
       # New things may only go inside our own networks, never the default VPC or
       # the listener's. No key pair or launch template is listed, so none can be used.
@@ -132,7 +130,7 @@ locals {
       Resource = "arn:aws:ec2:us-east-1:*:*/*"
       Condition = {
         StringEquals = merge(local.new_tags, {
-          "ec2:CreateAction" = concat(local.create_actions, ["RunInstances"])
+          "ec2:CreateAction" = concat(keys(local.creates), ["RunInstances"])
         })
       }
     },
@@ -140,8 +138,8 @@ locals {
     # --- Changing and deleting
 
     {
-      # ModifyInstanceAttribute and ModifyInstanceMetadataOptions are left out on
-      # purpose: they could change the size or turn the metadata service back on.
+      # ModifyInstanceMetadataOptions is left out on purpose: it could turn the
+      # metadata service back on. ModifyInstanceAttribute has its own rule below.
       Sid    = "ChangeOrDeleteTagged"
       Effect = "Allow"
       Action = [
@@ -178,21 +176,45 @@ locals {
       Resource  = "*"
       Condition = { StringEquals = local.existing_tags }
     },
+    {
+      # Lab machines terminate when they power off. The AWS provider sets this with
+      # a second call right after launch. Every other attribute, such as the size,
+      # stays blocked.
+      Sid      = "TerminateOnShutdown"
+      Effect   = "Allow"
+      Action   = "ec2:ModifyInstanceAttribute"
+      Resource = "${local.ec2}:instance/*"
+      Condition = {
+        StringEquals = merge(local.existing_tags, {
+          "ec2:Attribute/InstanceInitiatedShutdownBehavior" = "terminate"
+        })
+      }
+    },
 
     # --- Cannot be limited by tag
 
     {
       # - image: public Ubuntu images do not carry our tags.
-      # - network-interface: AWS makes these for machines and tunnel endpoints,
-      #   and the AWS provider cannot tag them in the call that creates them.
+      # - network-interface: AWS makes one for each machine, and the AWS provider
+      #   cannot tag it in the call that creates it.
       # Both are still limited: the subnet and security group must carry our tags.
       Sid    = "UntaggedPartsOfALaunch"
       Effect = "Allow"
-      Action = ["ec2:CreateNetworkInterface", "ec2:RunInstances"]
+      Action = "ec2:RunInstances"
       Resource = [
         "${local.ec2}:network-interface/*",
-        "${local.ec2_images}image/*",
+        "arn:aws:ec2:us-east-1::image/*",
       ]
+    },
+    {
+      # Here only because AWS lists it as needed to create an Instance Connect
+      # Endpoint. An interface made on its own has no tags, so the operator could
+      # not delete it. Phase 1: try the endpoint without this, and remove it if it
+      # works, here and in CreateInsideTaggedNetworks.
+      Sid      = "NetworkInterfaceForTunnelEndpoint"
+      Effect   = "Allow"
+      Action   = "ec2:CreateNetworkInterface"
+      Resource = "${local.ec2}:network-interface/*"
     },
     {
       # Before OpenTofu deletes our DHCP options it points our VPC back at the
@@ -286,6 +308,6 @@ resource "aws_iam_role_policy" "operator" {
 
   policy = jsonencode({
     Version   = "2012-10-17"
-    Statement = local.operator_statements
+    Statement = concat(local.create_statements, local.operator_statements)
   })
 }
