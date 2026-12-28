@@ -1,0 +1,2 @@
+# Exists only while the state is local: the first apply and the final destroy
+backend_override.tf
