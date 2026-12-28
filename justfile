@@ -18,7 +18,8 @@ check: init-tofu
     set -euo pipefail
     shopt -s nullglob
 
-    # Tracked files plus new ones that git does not ignore.
+    # Tracked files plus new ones that git does not ignore. Scripts must end in
+    # .sh to be found, and a deleted one must be staged before git forgets it.
     git ls-files -z --cached --others --exclude-standard '*.sh' \
         | xargs -0 --no-run-if-empty scripts/tool.sh shellcheck
     # actionlint passes the shell inside workflows to our pinned shellcheck.
@@ -29,6 +30,7 @@ check: init-tofu
 
         # Terraform validates a copy without the lock file: the two tools get
         # providers from different registries and would rewrite each other's.
+        # Only terraform/ is copied, so files that its code reads must be in there.
         copy=$(mktemp -d)
         trap 'rm -rf "$copy"' EXIT
         tar -c --exclude=.terraform --exclude=.terraform.lock.hcl --exclude='*.tfstate*' terraform \
@@ -61,6 +63,7 @@ test: init-tofu
     # A test that forgets to mock AWS must fail, not reach the real account.
     unset AWS_PROFILE AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
     export AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null
+    export AWS_EC2_METADATA_DISABLED=true
 
     for dir in terraform/*/; do
         scripts/tool.sh tofu -chdir="$dir" test
@@ -69,9 +72,13 @@ test: init-tofu
         go test ./...
     fi
 
+# gitleaks passes with "no leaks found" when git itself fails, so 'secrets' runs
+# git once first. -m adds what merge commits changed, which git log leaves out.
+
 # Scan every commit for secrets (.gitleaks.toml)
 secrets:
-    scripts/tool.sh gitleaks git --redact --no-banner .
+    git rev-list --all --count
+    scripts/tool.sh gitleaks git --redact --no-banner --log-opts='--all --full-history -m' .
 
 # Format the Terraform and Go code
 fmt:
