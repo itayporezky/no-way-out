@@ -14,8 +14,9 @@ aws sts get-caller-identity --profile range-operator-mfa   # asks for the MFA co
 AWS_PROFILE=range-operator experiments/01-sealed-machine.sh
 ```
 
-Start it right after the MFA code: it needs 45 minutes of session. It needs the
-base image and the SSH CA key to exist, and no other lab.
+Start it right after the MFA code: it needs 50 minutes of session. If an older
+session has less left, [docs/images.md](images.md) shows how to get a new one. It
+needs the base image and the SSH CA key to exist, and no other lab.
 
 1. Build the lab from `terraform/lab` with one machine.
 2. Five times, on a fresh machine: log in with a valid certificate, then try to get

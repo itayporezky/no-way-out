@@ -38,10 +38,10 @@ load_session() {
 
 minutes_left() { echo $(((session_end - $(date +%s)) / 60)); }
 
-# Each of these steps can take about 11 minutes if everything is slow, and the
-# session must then still last long enough to delete the lab.
+# One machine can take about 18 minutes if everything is slow, the other steps
+# less, and the session must then still last long enough to delete the lab.
 need_time_for() {
-    [ "$(minutes_left)" -ge 20 ] || die "not enough session time left for $1"
+    [ "$(minutes_left)" -ge 25 ] || die "not enough session time left for $1"
 }
 
 # ------------------------------------------------------------------- Results
@@ -443,8 +443,10 @@ for tool in aws jq ssh setsid; do
     command -v "$tool" >/dev/null || die "$tool is not installed"
 done
 load_session
-[ "$(minutes_left)" -ge 45 ] ||
-    die "the session has $(minutes_left) minutes left and the test needs 45: log in again"
+# The AWS CLI hands out a saved session until its last 15 minutes
+[ "$(minutes_left)" -ge 50 ] ||
+    die "the session has $(minutes_left) minutes left and the test needs 50." \
+        "Forget it with 'rm -r ~/.aws/cli/cache', then log in again"
 
 # Only the main clone has this file, and every worktree can find the main clone
 main_clone=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
@@ -525,6 +527,7 @@ fi
 
 # All on the last machine, so that DNS off and DNS on are seen from the same place
 [ "$reachable" = "$id" ] || die "the last machine cannot be reached, so nothing can be tested inside"
+need_time_for "the tests inside the machine"
 test_inside "$id"
 test_copy "$id"
 need_time_for "turning DNS on"
