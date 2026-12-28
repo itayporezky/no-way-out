@@ -74,6 +74,7 @@ test: init-tofu
     # A test that forgets to mock AWS fails here, because there is no login.
     {{offline}}
 
+    images/test/run.sh
     for dir in terraform/*/; do
         scripts/tool.sh tofu -chdir="$dir" test
     done
@@ -93,6 +94,14 @@ secrets:
 fmt:
     if [ -d terraform ]; then scripts/tool.sh tofu fmt -recursive terraform; fi
     if [ -f go.mod ]; then gofmt -w .; fi
+
+# Create the SSH signing key in AWS, once (AWS_PROFILE=range-admin)
+ssh-ca:
+    scripts/ssh-ca.sh
+
+# Build the base image in AWS and print its ID (AWS_PROFILE=range-operator)
+image:
+    images/build.sh
 
 # Download the providers named in the lock files, without the real state.
 [private]
