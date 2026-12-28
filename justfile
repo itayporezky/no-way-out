@@ -1,4 +1,5 @@
-# Every tool runs through scripts/tool.sh, which downloads the pinned version.
+# Tools run through scripts/tool.sh, which downloads the pinned version. Only prek
+# and Go come from the machine.
 # 'check' and 'test' never contact AWS.
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
