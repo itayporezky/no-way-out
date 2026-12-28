@@ -33,9 +33,74 @@ run "without_a_repository" {
       && s.Condition.StringEquals["aws:RequestTag/project"] == "no-way-out"
       && (s.Condition.StringEquals["aws:RequestTag/layer"] == "image"
       || s.Condition.StringEquals["ec2:MetadataHttpEndpoint"] == "disabled")
-      if s.Effect == "Allow" && strcontains(jsonencode(s.Resource), ":instance/")
+      if strcontains(jsonencode(s.Action), "ec2:RunInstances") && strcontains(jsonencode(s.Resource), ":instance/")
     ])
     error_message = "A launch rule is missing a size, role, tag or metadata limit."
+  }
+
+  assert {
+    condition = [
+      for s in jsondecode(aws_iam_role_policy.operator.policy).Statement :
+      [s.Condition.StringEquals["ec2:VolumeType"], s.Condition.NumericLessThanEquals["ec2:VolumeSize"]]
+      if strcontains(jsonencode(s.Resource), ":volume/")
+    ] == [["gp3", "30"]]
+    error_message = "Disks must be gp3 and at most 30 GB."
+  }
+
+  assert {
+    condition = [
+      for s in jsondecode(aws_iam_role_policy.operator.policy).Statement : s.Condition.StringEquals
+      if s.Sid == "ChangeOrDeleteTagged"
+      ] == [{
+        "aws:ResourceTag/project" = "no-way-out"
+        "aws:ResourceTag/layer"   = ["lab", "image"]
+    }]
+    error_message = "The operator may only change or delete tagged lab and image resources."
+  }
+
+  # Changing any other attribute could give a machine a bigger size
+  assert {
+    condition = alltrue([
+      for s in jsondecode(aws_iam_role_policy.operator.policy).Statement :
+      s.Condition.StringEquals["ec2:Attribute/InstanceInitiatedShutdownBehavior"] == "terminate"
+      if strcontains(jsonencode(s.Action), "ec2:ModifyInstanceAttribute")
+    ])
+    error_message = "The only machine attribute the operator may change is terminate on shutdown."
+  }
+
+  assert {
+    condition = [
+      for s in jsondecode(aws_iam_role_policy.operator.policy).Statement :
+      s.Condition.NumericEquals["ec2-instance-connect:remotePort"]
+      if strcontains(jsonencode(s.Action), "ec2-instance-connect:")
+    ] == ["22"]
+    error_message = "Tunnels must reach port 22 only."
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for s in jsondecode(aws_iam_role_policy.operator.policy).Statement : [
+        for path in s.Resource : endswith(path, "/lab/*") || endswith(path, "/image/*")
+      ] if strcontains(jsonencode(s.Action), "Object")
+    ]))
+    error_message = "The operator may only open files under lab/ and image/."
+  }
+
+  assert {
+    condition = [
+      for s in jsondecode(aws_iam_role_policy.operator.policy).Statement :
+      [s.Effect, s.Action, s.Condition] if s.Sid == "DenyOtherRegions"
+    ] == [["Deny", "*", { StringNotEquals = { "aws:RequestedRegion" = "us-east-1" } }]]
+    error_message = "Every region except us-east-1 must be denied."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in jsondecode(aws_iam_role_policy.operator.policy).Statement :
+      contains(s.Action, "iam:*") && contains(s.Action, "sts:AssumeRole*")
+      if s.Sid == "DenyAccountAndIdentity" && s.Effect == "Deny"
+    ])
+    error_message = "IAM changes and other roles must be denied."
   }
 
   assert {
