@@ -197,7 +197,9 @@ done
 
 visudo -c -q
 runuser -u range -- sudo -n true
-command -v dig curl python3 growpart
+for tool in dig curl python3 growpart; do
+    command -v "$tool" || fail "$tool is missing"
+done
 for unit in ssh.service systemd-networkd.service range-hostkeys.service range-boot.service range-poweroff.timer; do
     systemctl is-enabled --quiet "$unit" || fail "$unit is not enabled"
 done
