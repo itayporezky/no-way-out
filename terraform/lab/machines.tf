@@ -18,6 +18,11 @@ data "aws_ami" "machine" {
     name   = "tag:image"
     values = [each.key]
   }
+  # An image that is still being made has its tags already, but cannot boot
+  filter {
+    name   = "state"
+    values = ["available"]
+  }
 }
 
 # No key pair and no IAM role: login works with SSH certificates, and there are
@@ -50,4 +55,10 @@ resource "aws_instance" "machine" {
   }
 
   tags = { Name = "${var.lab_id}-${each.key}" }
+
+  # Without this, the first apply after a new image was built would replace a
+  # running machine. Replacing one on purpose, with -replace, uses the new image.
+  lifecycle {
+    ignore_changes = [ami]
+  }
 }
