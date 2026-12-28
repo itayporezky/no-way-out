@@ -41,10 +41,34 @@ run "sealed" {
     error_message = "Machines need metadata off, no public address, only our group, and must not outlive a shutdown."
   }
 
-  # A test only sees resources by name, so a new egress rule needs its own check
+  # A test only sees the resources it names, so a new gateway, route or rule
+  # would go unnoticed. This reads the code and lists everything it may create.
+  assert {
+    condition = sort(flatten([
+      for file in fileset(path.module, "*.tf") :
+      regexall("(?m)^(?:resource|module) \"(\\w+)\"", file("${path.module}/${file}"))
+      ])) == tolist([
+      "aws_ec2_instance_connect_endpoint",
+      "aws_instance",
+      "aws_security_group",
+      "aws_security_group",
+      "aws_subnet",
+      "aws_vpc",
+      "aws_vpc_security_group_egress_rule",
+      "aws_vpc_security_group_ingress_rule",
+    ])
+    error_message = "The lab creates something new. Check that it opens no way out, then add it to this list."
+  }
+
   assert {
     condition     = aws_vpc_security_group_egress_rule.endpoint_to_machines.security_group_id == "sg-endpoint"
     error_message = "The one outbound rule must belong to the endpoint, not to the machines."
+  }
+
+  # Rules can also be written inside the group itself
+  assert {
+    condition     = length(aws_security_group.machines.egress) == 0
+    error_message = "The machines must have no outbound rule."
   }
 
   assert {
