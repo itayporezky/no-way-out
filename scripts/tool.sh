@@ -34,6 +34,8 @@ if [ ! -x "$dir/$name" ]; then
     # Inside the cache, so that the last step is a rename on the same disk.
     tmp=$(mktemp -d "$cache/download.XXXXXX")
     trap 'rm -rf "$tmp"' EXIT
+    # sh skips the EXIT trap when a signal such as Ctrl-C kills it, so exit normally.
+    trap 'exit 1' INT TERM
     echo "tool.sh: downloading $url" >&2
     curl --fail --silent --show-error --location --retry 3 -o "$tmp/archive" "$url"
     echo "$sha256  $tmp/archive" | sha256sum --check --quiet - >&2
