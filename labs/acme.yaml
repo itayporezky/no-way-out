@@ -11,6 +11,11 @@ machines:
 allow:
   - { from: ai, to: company, tcp: [80] }
 
+# The AI asks this machine for Python packages, and 'range imports' brings them in from outside.
+# These two lines also add the machine "packages" and the rule ai -> packages, TCP port 8081.
+packages: { size: t3.small }
+imports: { min_age_days: 14, max_requests: 30, max_packages: 60, max_total_mb: 300 }
+
 # Ways out that stay open. The report lists them every time.
 accepted_risks:
   - aws-time-service # AWS documents no way to turn it off
