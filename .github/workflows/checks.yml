@@ -6,6 +6,9 @@ on:
   pull_request:
   push:
     branches: [main]
+  # Every Monday, because new vulnerabilities become known without a push of ours
+  schedule:
+    - cron: "23 5 * * 1"
 
 permissions:
   contents: read
@@ -29,3 +32,17 @@ jobs:
       - name: Scan the full history for secrets
         if: always() # a failed check must not hide a leaked secret
         run: scripts/tool.sh just secrets
+
+  # A job of its own, so that a new vulnerability in Go does not look like a failed test
+  vulns:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Look for known vulnerabilities
+        run: scripts/tool.sh just vulns

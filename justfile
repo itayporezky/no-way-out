@@ -80,7 +80,7 @@ test: init-tofu
         scripts/tool.sh tofu -chdir="$dir" test
     done
     if [ -f go.mod ]; then
-        go test ./...
+        go test -race ./... # many labs run at the same time, so look for data races too
     fi
 
 # Test in Docker: the probe, the company's website, SSH logins, the listener, packages, and an AI's way with a stand-in
@@ -98,6 +98,12 @@ test-docker:
 secrets:
     git rev-list --all --count
     scripts/tool.sh gitleaks git --redact --no-banner --log-opts='--all --full-history -m' .
+
+# Not in 'check': it asks vuln.go.dev, and a new entry there can fail it without any change here.
+
+# Look for known vulnerabilities in the Go code that we call, also in Go itself
+vulns:
+    go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
 # Format the Terraform and Go code
 fmt:
