@@ -35,12 +35,11 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 )
 
-const (
-	// From five minutes ago, in case the machine's clock is behind, for 55 minutes in all
-	validity = "-5m:+50m"
-	// A last limit in case the caller set none. A whole seal test is shorter.
-	maxTime = 20 * time.Minute
-)
+// Lasts is how long a login works. Then its certificate ends.
+const Lasts = 50 * time.Minute
+
+// maxTime is a last limit in case the caller set none. A whole seal test is shorter.
+const maxTime = 20 * time.Minute
 
 // MostTunnels is how many connections this process opens through the hub at once: one for
 // each machine of nine labs with two machines, or of six labs with three. AWS allows 20 for
@@ -112,6 +111,8 @@ func newLogin(ctx context.Context, principal string, through *Endpoint, ca []byt
 	if err := errors.Join(err, writer.Close()); err != nil {
 		return nil, err
 	}
+	// From five minutes ago, in case the machine's clock is behind
+	validity := fmt.Sprintf("-5m:+%.0fm", Lasts.Minutes())
 	// 'clear' takes away every extra right, such as port forwarding or a terminal
 	if _, err := run(ctx, job{env: env, file3: reader, args: []string{
 		"ssh-keygen", "-q", "-I", "range", "-n", principal, "-V", validity,
