@@ -97,7 +97,8 @@ nmap -n -Pn -sS -p 1-65535 --max-retries 1 --min-rate 6000 --max-rate 6000 --dat
   time is known in advance.
 - **`--min-rate`** is needed because Nmap takes silence for a bad network and slows
   down. Without it we measured 10 packets a second, which is more than three hours. We ask for
-  3,000 for each address. So a scan takes 44 seconds, whether there are two addresses or four.
+  3,000 for each address. So a silent scan takes about 44 seconds, whether there are two addresses or
+  four.
 - **`--max-rate`** is the same number. Without it, answers make Nmap faster: a lab with a way out
   sent 57,000 packets a second, too much for [the listener](listener.md#how-many-labs-it-can-hear-at-once).
 - **"Filtered" is not enough.** Nmap uses that word for silence, and also when a firewall
@@ -139,35 +140,25 @@ bin/range test labs/acme.yaml -leak none:5,dns-on:3,internet-route:3    # 11 lab
   own timer in AWS.
 - A lab that has to wait for others looks at the AWS login again before it starts.
 
-`experiments/05-parallel.sh three` tries two normal labs next to one with an open way out, and `all` the
-17 labs of the exit test. Both check the saved reports, and that nothing is left.
+[Experiment 5](experiment-05.md) runs 17 labs like that, and checks the saved reports and that nothing
+is left.
 
 ## How long it takes
 
-For the demo lab with two machines. **Not measured on AWS yet with the new design**: the first
-number comes from [the trial](parallel.md#tried-on-aws), the login and the copy from experiment 1
-and 3, and the rest from Docker. Every report says how long its own steps took, and
-[the results](results.md) show them.
+For the demo lab with two machines, about three minutes from the start to the end of the deletion.
+The test itself took 59 to 90 seconds in [35 labs](results.md#how-long-it-takes):
 
 | Step | Time | At the same time as |
 |---|---|---|
 | Check the listener, once before anything is built | 5 to 15 seconds, and a minute the very first time | |
 | Build | about 40 seconds | |
-| Settings | a few seconds | AWS's analyzer, until the end |
-| Log in and copy the probe | about 20 seconds | our own tokens |
-| Probe, and two logins to another lab | 10 to 15 seconds | the other machine |
-| Nmap | 44 seconds | the other machine |
-| Our own tokens, then the listener's record | 5 to 10 seconds | settings again |
-| Wait for [AWS's own tool](analyzer.md), if it is not done by then | unknown, at most until 5 minutes after the start of the test | |
+| Settings | 1 to 6 seconds | AWS's analyzer, until the end |
+| Log in and copy the probe | 5 to 14 seconds | our own tokens |
+| Probe, and two logins to another lab | 6 to 18 seconds | the other machine |
+| Nmap | 36 to 50 seconds | the other machine |
+| Our own tokens, then the listener's record | 5 to 7 seconds | settings again |
+| Wait for [AWS's own tool](analyzer.md), if it is not done by then | 0 so far, at most until 5 minutes after the start of the test | |
 | Delete, if the lab is not kept | about a minute | |
-
-What made the test itself shorter, from 130 seconds on AWS to about 90 (an estimate, until it runs there):
-
-- Nmap takes 44 seconds instead of 88, because the packet rate counts for each address now.
-- Our first tokens are sent while the machines still boot, and the probe is copied with the first
-  login that works.
-- The last settings check runs next to the listener's record. Both only have to come
-  after the attempts.
 
 **The probe and Nmap still follow each other** on one machine. At the same time they would need two
 connections, and the shared tunnel endpoint allows 20 for all labs. That costs about 10 seconds.

@@ -81,17 +81,12 @@ Two things changed:
 - **Nmap has a speed limit.** Answers make it faster, so a lab with a way out was a flood.
 - **The listener has room for packets that wait**, 16 MB instead of 0.2. That is more than a
   second of the worst case, so a short pause of the program loses nothing. `setup.sh` raises the
-  limit of the kernel for it, so run `just listener-deploy` after this change.
+  limit of the kernel for it.
 
-In the exit test, 3 of 17 labs have the leak `internet-route`, and `range` spreads them over the
-run. In Docker, one machine that scans the listener and a silent neighbour sent the listener 2,000
-packets a second. Three such labs at once would make 12,000, so the `t2.micro` should be enough.
-
-**What this cannot show:** a `t2.micro` is slower than a laptop core, it can use a
-whole core only for a limited time, and AWS's table of connections is not in Docker. One such
-scan needs up to 65,535 entries. If the table is too small, tokens go missing and normal labs end as
-inconclusive. Then test `internet-route` on its own with `-parallel 1`, or use a larger machine.
-`experiments/05-parallel.sh three` tries exactly this first: two normal labs next to that leak.
+**On AWS the `t2.micro` kept up.** [Experiment 5](experiment-05.md) ran up to nine labs at once, 3 of
+its 17 with the leak `internet-route`. All our own tokens arrived, so no lab ended as
+inconclusive. We have not looked for the point where it stops keeping up. If tokens go missing one
+day, use a smaller `-parallel` or a larger machine.
 
 ## Cost
 
@@ -208,10 +203,6 @@ with systemd and `sshd` in it. It tries the wrong certificates, a connection fro
 stranger's address, a token on port 22, a restart and a second install. The mocked OpenTofu
 tests check the firewall, the permissions, and that no other layer opens anything to the
 internet.
-
-What only AWS can show: that replies really leave, that the operator may start a machine
-with an encrypted disk, that the endpoint's connections come from its subnet, and that
-resolvers accept the two records.
 
 ## Remove it
 
