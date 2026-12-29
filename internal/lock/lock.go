@@ -129,13 +129,16 @@ func List(ctx context.Context, client S3, bucket string) ([]Lock, error) {
 }
 
 // Release frees the slot of this lab, and reports whether it had one. Slots of other labs
-// stay as they are, also the one that this lab had before.
+// stay as they are, also the one that this lab had before. A slot that cannot be read is an
+// error, but does not keep the lab from freeing its own.
 func Release(ctx context.Context, client S3, bucket, labID string) (bool, error) {
 	released := false
+	var failed error
 	for slot := 1; slot <= Slots; slot++ {
 		lock, etag, err := read(ctx, client, bucket, slot)
 		if err != nil {
-			return released, err
+			failed = errors.Join(failed, err)
+			continue
 		}
 		if lock == nil || lock.LabID != labID {
 			continue
@@ -146,11 +149,12 @@ func Release(ctx context.Context, client S3, bucket, labID string) (bool, error)
 			IfMatch: etag, // only the exact file we just read, never a newer lab's
 		})
 		if err != nil {
-			return released, fmt.Errorf("release slot %d: %w", slot, err)
+			failed = errors.Join(failed, fmt.Errorf("release slot %d: %w", slot, err))
+			continue
 		}
 		released = true
 	}
-	return released, nil
+	return released, failed
 }
 
 // read returns the lock of a slot and the tag of its file, or nil if the slot is free.

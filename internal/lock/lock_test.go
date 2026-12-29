@@ -150,6 +150,20 @@ func TestReleaseOnlyRemovesOurOwnLock(t *testing.T) {
 	}
 }
 
+// One broken file must not keep the lab in another slot from ending.
+func TestReleaseGoesOnAfterABrokenFile(t *testing.T) {
+	bucket := &fakeaws.S3{}
+	take(t, bucket, "lab-a", 1)
+	take(t, bucket, "lab-b", 2)
+	bucket.Files[key(1)] = "{"
+	if released, err := Release(ctx, bucket, "data", "lab-b"); !released || err == nil {
+		t.Errorf("got %v, %v, want a free slot and an error", released, err)
+	}
+	if _, left := bucket.Files[key(2)]; left || bucket.Files[key(1)] != "{" {
+		t.Errorf("files are %v, want only the broken one", bucket.Files)
+	}
+}
+
 // Between our read and our delete, lab-a goes and lab-b takes the slot.
 func TestReleaseLosesARaceSafely(t *testing.T) {
 	bucket := &fakeaws.S3{}
