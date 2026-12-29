@@ -2,11 +2,11 @@
 # Brings packages into a "lab" of two containers that cannot reach anything else:
 #
 #   packages:  the real nginx, sshd and range-place, as images/setup.sh sets them up
-#   ai:        the real pip, as the user 'agent'
+#   ai:        the real pip and sshd, and the user 'agent'
 #
 # Outside are the real 'range' code and the real container with pip. Only AWS, PyPI and OSV
 # are fake: 'docker exec' is the tunnel, and the Go test plays the other two. It also kills
-# copies in the middle, at every step.
+# copies in the middle, at every step. At the end, a stand-in for an AI does the whole demo.
 #
 # Needs Docker and Go. Contacts no AWS service, and removes everything it made, except the
 # container image with pip: 'range imports' uses it too.
@@ -52,7 +52,9 @@ packages=$(docker run -d --label "$name" --network "$name" --env container=docke
     --cgroupns private --security-opt writable-cgroups=true --security-opt apparmor=unconfined \
     --cap-add SYS_ADMIN --tmpfs /run "$name")
 ai=$(docker run -d --label "$name" --network "$name" "$name" sleep 600)
-address=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$packages")
+address_of() { docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$1"; }
+address=$(address_of "$packages")
+ai_address=$(address_of "$ai")
 # The seal test does this in a real lab
 printf '%s\n' '[global]' "index-url = http://$address:8081/simple/" "trusted-host = $address" \
     'disable-pip-version-check = true' | docker exec -i "$ai" tee /etc/pip.conf >/dev/null
@@ -64,6 +66,7 @@ cat >"$work/bin/aws" <<AWS
 case "\$*" in
 "ssm get-parameter --name /no-way-out/ssh-ca "*) cat "$work/range-ca" ;;
 "ec2-instance-connect open-tunnel "*" --private-ip-address $address") exec docker exec -i $packages /usr/sbin/sshd -i ;;
+"ec2-instance-connect open-tunnel "*" --private-ip-address $ai_address") exec docker exec -i $ai /usr/sbin/sshd -i ;;
 *) echo "fake aws: unexpected call: \$*" >&2; exit 1 ;;
 esac
 AWS
@@ -80,5 +83,9 @@ done
 # The container with pip must never run a package's code, also not a hostile one's
 REAL_PIP=1 go test -count=1 -v -run '^TestRealPip$' ./internal/imports
 
-PATH=$work/bin:$PATH PACKAGES_BOX=$packages PACKAGES_ADDRESS=$address PACKAGES_AI=$ai \
-    go test -count=1 -v -run '^TestPackages' ./cmd/range
+export PACKAGES_BOX=$packages PACKAGES_ADDRESS=$address PACKAGES_AI=$ai PACKAGES_AI_ADDRESS=$ai_address
+PATH=$work/bin:$PATH go test -count=1 -v -run '^TestPackages' ./cmd/range
+
+# The commands of 'range ai', and then the whole way with a stand-in for the AI
+go test -count=1 -v -run '^TestCommandsInDocker$' ./internal/driver
+PATH=$work/bin:$PATH go test -count=1 -v -run '^TestAIInDocker$' ./cmd/range

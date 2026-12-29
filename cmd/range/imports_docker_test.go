@@ -46,8 +46,8 @@ func openBoxes(t *testing.T) boxes {
 	}
 	b.web = "http://" + b.address + ":8081"
 	var err error
-	// The same login as in 'range imports'. Only the aws command is another one.
-	b.login, err = guest.NewLogin(t.Context(), "range", guest.NewEndpoint("eice-0123456789abcdef0", 1), aws.Credentials{})
+	// The same login as in 'range ai'. Only the aws command is another one.
+	b.login, err = guest.NewLogin(t.Context(), "range", guest.NewEndpoint("eice-0123456789abcdef0", 2), aws.Credentials{})
 	if err != nil {
 		t.Fatal(err)
 	}
