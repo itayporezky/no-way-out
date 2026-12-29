@@ -1,0 +1,169 @@
+# The listener
+
+A small machine on the public internet, outside every lab. A lab machine that finds a way
+out can only prove it if somebody is there to hear it. The listener writes down every token
+that reaches it, on any port, and nothing else of what strangers send.
+
+If it is off or missing, silence proves nothing, so a lab is then at most `inconclusive`.
+
+## What it is made of
+
+`terraform/listener` is applied once by `range-admin` and stays:
+
+- **Its own network**, with no link to any lab. A lab can only reach it over the internet.
+- **One `t2.micro`** with a fixed public address, started from the same
+  [base image](images.md) as the lab machines.
+- **A firewall that is open inwards**: every TCP and UDP port, and ping. A leak can come out
+  on any port. There is no outbound rule.
+- **A tunnel endpoint**, which is our only way in, as in a lab.
+- **The address book**, the parameter `/no-way-out/listener`. `range` and
+  `scripts/listener.sh` look up the machine there.
+- **Four permissions for `range-operator`**: read that parameter, start this machine, stop
+  it, and open its tunnel to port 22.
+
+## A machine that anybody can reach
+
+| Risk | What limits it |
+|---|---|
+| Somebody attacks SSH, which the open firewall lets through | The kernel drops everything to `sshd` that does not come from the endpoint's subnet (`IPAddressDeny`). `sshd` checks the address again |
+| A stolen certificate from a lab | Each user accepts one name inside a certificate: `listener-export` or `listener-deploy`. Lab machines accept only `range` |
+| Somebody with the export login wants more | It can run one command, `listener export`, which accepts one run ID and nothing else |
+| Somebody breaks into the program | It is not root. It has two rights, to hear all packets and to open low ports, and can write to one folder. The list is in `terraform/listener/setup.sh` |
+| It is used to attack others | No outbound rule and no AWS DNS. It can only answer who asked. It has no AWS role and holds no secret |
+| It is forgotten | It switches itself off 8 hours after its start. If that fails, [the hourly check](deletion.md) sends an email after 12 |
+
+Two things stay open. Whoever may sign certificates can get in, which is `range-operator`
+and `range-admin`. And the machine never gets updates, because it cannot reach any server:
+replace it now and then, as described below.
+
+### Do replies get out without an outbound rule?
+
+Yes. AWS says that "responses to inbound traffic are allowed to flow out of the instance
+regardless of outbound security group rules"
+([connection tracking](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/security-group-connection-tracking.html)).
+For that, AWS has to remember every connection. It skips this only when all addresses are
+allowed in both directions, and here nothing is allowed out. So **every** packet from a
+stranger costs one entry, on any of the 65,535 ports. When the table is full, AWS drops new
+packets.
+
+AWS does not publish how large the table is on a `t2.micro`. We do not depend on it: the
+seal test sends tokens of its own before and after the lab's. If one of those is lost, the
+result is `inconclusive`. A full table cannot turn into "no path found".
+
+## Cost
+
+In us-east-1, for a month of 730 hours:
+
+| | Running | Stopped |
+|---|---|---|
+| Machine, [$0.0116 an hour](https://aws.amazon.com/ec2/instance-types/t2/) | $8.47 | $0 |
+| Public address, [$0.005 an hour, used or idle](https://aws.amazon.com/vpc/pricing/) | $3.65 | $3.65 |
+| Disk, 8 GB at [$0.08 per GB](https://aws.amazon.com/ebs/pricing/) | $0.64 | $0.64 |
+| **Total** | **$12.76** | **$4.29** |
+
+The tunnel endpoint, the network and incoming traffic are free. An evening of four hours
+costs 5 cents on top of the stopped price.
+
+**Why pay for a fixed address?** The domain's provider has it in a DNS record. Without a
+fixed one, AWS gives the machine another address at every start, and somebody would have to
+change that record each time, by hand. Forgetting it would look like a broken listener.
+
+## Setup
+
+You need the [base image](images.md), the SSH key from `just ssh-ca`, and a name below a
+domain you own.
+
+```bash
+aws sts get-caller-identity --profile range-admin-mfa
+export AWS_PROFILE=range-admin
+cd terraform/listener
+
+echo 'zone = "leak.example.com"' > local.auto.tfvars     # git-ignored
+
+tofu init -backend-config="bucket=$(jq -r .state_bucket ../../config.local.json)"
+tofu plan -out=listener.tfplan && tofu apply listener.tfplan
+rm listener.tfplan
+```
+
+It takes some minutes, because of the tunnel endpoint. Nothing in it needs the DNS records
+to exist. At the end it prints the two records to add at the provider of `example.com`
+(`tofu output -raw dns_records` shows them again):
+
+```
+leak.example.com.  NS  ns.leak.example.com.
+ns.leak.example.com.  A  192.0.2.1
+```
+
+The first one says that names below `leak.example.com` are answered by another server. The
+second one says where that server is. It is needed because the server's name is inside the
+zone it answers for: without the address, a resolver would have to ask the listener where
+the listener is. If the provider offers a proxy for the A record, switch it off.
+
+Then install the program. Go, `jq` and `curl` must be on the laptop.
+
+```bash
+aws sts get-caller-identity --profile range-operator-mfa
+AWS_PROFILE=range-operator just listener-deploy
+```
+
+This builds one static file of about 3 MB, sends it through the tunnel together with
+`terraform/listener/setup.sh`, and runs that. At the end it checks three things: the
+listener answers over the internet, the export login works, and a lab machine's certificate
+is refused.
+
+**Why not build a second image?** An image takes many minutes to make, needs its own clean-up
+and is out of date after every change to the program. Sending a file takes seconds.
+
+When the records are there, any resolver should find the listener and return its address:
+
+```bash
+dig +short anything.leak.example.com
+```
+
+## Daily use
+
+```bash
+AWS_PROFILE=range-operator just listener-on      # waits until it answers
+AWS_PROFILE=range-operator just listener-off
+```
+
+The program starts by itself with the machine and keeps what it heard before.
+It switches itself off 8 hours after the start. Switch it off and on for another 8.
+
+- **After a change in `cmd/listener` or `internal/listener`**: `just listener-deploy` again.
+  This also starts an empty record of arrivals, so finish running tests first.
+- **The record is full** (10 MB, every export then says that something was lost):
+  `just listener-deploy` empties it.
+- **A newer base image, or a login that no longer works**: replace the machine. The address
+  and the DNS records stay.
+
+  ```bash
+  cd terraform/listener
+  AWS_PROFILE=range-admin tofu apply -replace=aws_instance.listener
+  cd ../.. && AWS_PROFILE=range-operator just listener-deploy
+  ```
+
+- **It does not answer after `listener-on`**: its serial console needs no login.
+  [The image's page](images.md#if-login-fails) explains what the lines mean.
+
+## How it is tested without AWS
+
+`just test-docker` runs the real `scripts/listener.sh` and `setup.sh` against a container
+with systemd and `sshd` in it. It tries the wrong certificates, a connection from a
+stranger's address, a token on port 22, a restart and a second install. The mocked OpenTofu
+tests check the firewall, the permissions, and that no other layer opens anything to the
+internet.
+
+What only AWS can show: that replies really leave, that the operator may start a machine
+with an encrypted disk, that the endpoint's connections come from its subnet, and that
+resolvers accept the two records.
+
+## Remove it
+
+```bash
+cd terraform/listener
+AWS_PROFILE=range-admin tofu destroy
+```
+
+This gives the address back, so remove the two DNS records at the same time. Otherwise the
+next owner of the address could answer for your subdomain.

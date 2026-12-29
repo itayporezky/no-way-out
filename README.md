@@ -13,3 +13,7 @@ Work in progress. What has been tested on AWS so far:
 - [Experiment 2](docs/experiment-02.md): we killed our own program with `kill -9` at four
   bad moments. AWS deleted the lab by itself every time, in under two minutes after its
   end time. [How that works](docs/deletion.md).
+
+Written, but not tested on AWS yet:
+
+- [The listener](docs/listener.md): the witness outside, which hears what gets out of a lab.
