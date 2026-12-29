@@ -14,7 +14,8 @@ import (
 func TestBadInput(t *testing.T) {
 	for _, line := range []string{
 		"", "destroy", "create", "create a.yaml b.yaml", "create a.yaml -expires-in soon",
-		"create a.yaml -expires-in -5m", "delete ../x", "delete UPPER", "delete a b",
+		"create a.yaml -expires-in -5m", "create a.yaml -leak dns-on",
+		"test", "test a.yaml -leak", "test a.yaml -leak none-such", "test a.yaml -expires-in 1h", "check-listener now", "delete ../x", "delete UPPER", "delete a b",
 		"status now", "audit -save", "audit everything", "nuke no", "nuke yes please",
 	} {
 		var input inputError

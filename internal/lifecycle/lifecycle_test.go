@@ -325,6 +325,64 @@ func TestTofuLimit(t *testing.T) {
 	})
 }
 
+func TestTest(t *testing.T) {
+	running := func(t *testing.T) *world { return &world{t: t, timer: true, lock: "a", exists: true} }
+	deleted := []string{"destroy", "sweep", "release lock", "stop timer"}
+
+	for name, test := range map[string]struct {
+		keep  bool
+		err   error
+		calls []string
+	}{
+		"keeps a good lab":                  {true, nil, nil},
+		"deletes a bad one":                 {false, nil, deleted},
+		"deletes one that was not tested":   {true, errBroken, deleted},
+		"deletes a bad one with a bad test": {false, errBroken, deleted},
+	} {
+		inBubble(t, name, func(t *testing.T, lab Lab) {
+			w := running(t)
+			err := w.runner().Test(t.Context(), lab, func(context.Context) (bool, error) { return test.keep, test.err })
+			if !errors.Is(err, test.err) {
+				t.Errorf("error is %v, want %v", err, test.err)
+			}
+			wantCalls(t, w, test.calls...)
+			w.checkSafe()
+		})
+	}
+	inBubble(t, "deletes after Ctrl-C, whatever the test says", func(t *testing.T, lab Lab) {
+		ctx, stop := context.WithCancel(t.Context())
+		w := running(t)
+		err := w.runner().Test(ctx, lab, func(context.Context) (bool, error) { stop(); return true, nil })
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("error is %v", err)
+		}
+		wantCalls(t, w, deleted...)
+	})
+	inBubble(t, "stops the test before the timer comes", func(t *testing.T, lab Lab) {
+		w := running(t)
+		err := w.runner().Test(t.Context(), lab, func(ctx context.Context) (bool, error) {
+			<-ctx.Done()
+			if left := time.Until(lab.ExpiresAt); left != quietEnd {
+				t.Errorf("the test ended %s before the lab expires, want %s", left, quietEnd)
+			}
+			return false, nil
+		})
+		if err != nil || w.exists {
+			t.Errorf("error is %v, exists: %v", err, w.exists)
+		}
+	})
+	inBubble(t, "does not keep a lab that expired while the laptop slept", func(t *testing.T, lab Lab) {
+		w := running(t)
+		err := w.runner().Test(t.Context(), lab, func(context.Context) (bool, error) {
+			time.Sleep(90 * time.Minute)
+			return true, nil
+		})
+		if err == nil || w.exists {
+			t.Errorf("error is %v, exists: %v", err, w.exists)
+		}
+	})
+}
+
 func TestDelete(t *testing.T) {
 	running := func(t *testing.T) *world { return &world{t: t, timer: true, lock: "a", exists: true} }
 

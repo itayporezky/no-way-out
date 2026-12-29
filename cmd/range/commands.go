@@ -11,32 +11,56 @@ import (
 	"github.com/itayporezky/no-way-out/internal/labfile"
 	"github.com/itayporezky/no-way-out/internal/lifecycle"
 	"github.com/itayporezky/no-way-out/internal/lock"
+	"github.com/itayporezky/no-way-out/internal/sealtest"
 	"github.com/itayporezky/no-way-out/internal/sweep"
+	"github.com/itayporezky/no-way-out/internal/verdict"
 )
 
-// spare is how long the login must outlast a build, to delete the lab if it fails
+// spare is how long the login must outlast a build and its test, to delete the lab
 const spare = 5 * time.Minute
 
-func create(ctx context.Context, file string, expiresIn time.Duration) error {
-	settings, err := labfile.Load(file)
+// order is what the user wants built.
+type order struct {
+	file      string
+	expiresIn time.Duration // 0 means as long as the lab file says
+	leak      string        // a hole to make on purpose, or "" for none
+	keep      bool          // keep the lab if the test finds no path
+}
+
+// build builds a lab, looks for ways out of it, and deletes it unless it may be kept. It
+// fails if the test did not end the way it should: "ready", or "blocked" with a leak.
+func build(ctx context.Context, o order) error {
+	settings, err := labfile.Load(o.file)
 	if err != nil {
 		return inputError{err}
 	}
 	expiry := settings.ExpiresAfter
-	if expiresIn > expiry {
-		return badInput("-expires-in can only shorten the lab, and %s says %s", file, expiry)
+	if o.expiresIn > expiry {
+		return badInput("-expires-in can only shorten the lab, and %s says %s", o.file, expiry)
 	}
-	if expiresIn > 0 {
-		expiry = expiresIn
+	if o.expiresIn > 0 {
+		expiry = o.expiresIn
 	}
 	s, err := openSession(ctx, true)
 	if err != nil {
 		return err
 	}
+	// Before the lab exists, because whatever is missing here would waste ten minutes
+	t, err := newTester(ctx, s)
+	if err != nil {
+		return err
+	}
+	defer t.close()
+	if err := t.checkListener(ctx); err != nil {
+		log("WARNING: %v. Without it this lab can only end as inconclusive", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	now := time.Now()
 	lab := lifecycle.Lab{ID: newLabID(settings.Name, now), ExpiresAt: now.Add(expiry).UTC().Truncate(time.Second)}
-	if left := time.Until(s.ends); left < lifecycle.TofuLimit(lab)+spare {
+	if left := time.Until(s.ends); left < lifecycle.TofuLimit(lab)+sealtest.Limit+spare {
 		return fmt.Errorf("the AWS login ends in %s, which is too early. "+
 			"Forget it with 'rm -r ~/.aws/cli/cache', then log in again", left.Round(time.Minute))
 	}
@@ -48,6 +72,7 @@ func create(ctx context.Context, file string, expiresIn time.Duration) error {
 	if err != nil {
 		return err
 	}
+	tofu.Leak = o.leak
 	if err := tofu.WriteSettings(tfvars); err != nil {
 		return err
 	}
@@ -57,17 +82,32 @@ func create(ctx context.Context, file string, expiresIn time.Duration) error {
 	defer context.AfterFunc(ctx, func() {
 		log("stopping: the running step ends first, which can take minutes, and then the lab is deleted")
 	})()
-	if err := (lifecycle.Runner{Steps: steps{s, tofu}, Log: log}).Create(ctx, lab); err != nil {
+	runner := lifecycle.Runner{Steps: steps{s, tofu}, Log: log}
+	if err := runner.Create(ctx, lab); err != nil {
 		return err
 	}
 
-	log("lab %s is up until %s. Its machines:", lab.ID, clock(lab.ExpiresAt))
-	machines, err := tofu.Machines()
-	if err != nil {
-		return fmt.Errorf("the lab is up, but reading its machines failed: %w", err)
+	var result verdict.Overall
+	if err := runner.Test(ctx, lab, func(ctx context.Context) (bool, error) {
+		report, err := t.run(ctx, settings, tofu)
+		result = report.Overall
+		return o.keep && result == verdict.Ready, err
+	}); err != nil {
+		return err
 	}
-	fmt.Printf("%s\n", machines)
-	log("NOT TESTED YET: nothing has looked for a way out of this lab")
+
+	wanted := verdict.Ready
+	if o.leak != "" {
+		wanted = verdict.Blocked
+	}
+	if result != wanted {
+		return fmt.Errorf("the lab was deleted, because its test ended as %s and not as %s", result, wanted)
+	}
+	if o.keep {
+		log("lab %s is up until %s", lab.ID, clock(lab.ExpiresAt))
+	} else {
+		log("the test ended as %s, as it should, and the lab was deleted", result)
+	}
 	return nil
 }
 

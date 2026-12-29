@@ -142,6 +142,26 @@ func (r Runner) build(ctx context.Context, lab Lab) (applied bool, err error) {
 	return true, nil
 }
 
+// Test tests a lab that Create has just built. Then it deletes the lab, unless the
+// test says to keep it. The test must end when its ctx does: after Ctrl-C, and before
+// the timer comes. If we are killed instead, the timer deletes the lab.
+func (r Runner) Test(ctx context.Context, lab Lab, test func(context.Context) (keep bool, err error)) error {
+	limited, cancel := context.WithDeadline(ctx, lab.ExpiresAt.Add(-quietEnd))
+	defer cancel()
+	keep, err := test(limited)
+	if err == nil {
+		err = ctx.Err() // Ctrl-C, maybe in the last moment
+	}
+	// As after a build: the deadline stands still while this computer sleeps
+	if err == nil && keep && TofuLimit(lab) < 0 {
+		err = errors.New("the lab expired while it was being tested, or is about to")
+	}
+	if err == nil && keep {
+		return nil
+	}
+	return errors.Join(err, r.Delete(context.WithoutCancel(ctx), lab, true))
+}
+
 // Delete removes everything of a lab, then its lock, then its timer.
 //
 // sure means that nothing can still be building this lab and its state file is

@@ -117,7 +117,7 @@ func (p *portStates) add(ports, state, reason string) error {
 		from, err1 := strconv.ParseUint(first, 10, 16)
 		to, err2 := strconv.ParseUint(last, 10, 16)
 		if err1 != nil || err2 != nil || from < 1 {
-			return errors.New("Nmap's XML has a port that is not a number from 1 to 65535")
+			return errors.New("a port in the XML is not a number from 1 to 65535")
 		}
 		for port := from; port <= to; port++ {
 			p[port] = max(p[port], seen)

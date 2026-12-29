@@ -25,6 +25,7 @@ const region = "us-east-1"
 type session struct {
 	account string
 	ends    time.Time
+	keys    aws.Credentials // for programs that we start with an environment of their own
 
 	ec2 *ec2.Client
 	s3  *s3.Client
@@ -58,6 +59,9 @@ func openSession(ctx context.Context, changes bool) (*session, error) {
 		return nil, fmt.Errorf("ask AWS who we are: %w", err)
 	}
 	s.account = aws.ToString(me.Account)
+	if s.keys, err = cfg.Credentials.Retrieve(ctx); err != nil {
+		return nil, err
+	}
 	role := "range-"
 	if changes {
 		role = "range-operator/"

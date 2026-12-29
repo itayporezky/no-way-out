@@ -21,6 +21,7 @@ type Tofu struct {
 	Dir         string // runs/<lab_id>: settings, log and OpenTofu's own files
 	StateBucket string
 	LabID       string
+	Leak        string // the hole that Apply makes on purpose, "" for none
 
 	busy      *os.File
 	providers string
@@ -93,8 +94,11 @@ func StateKey(labID string) string { return "lab/" + labID + "/terraform.tfstate
 
 // Apply builds the lab, and remembers if that went well.
 func (t *Tofu) Apply(limit time.Duration) error {
-	err := t.run(limit, "apply", "-auto-approve", "-input=false", "-no-color", "-var-file="+t.settings())
-	if err != nil {
+	args := []string{"apply", "-auto-approve", "-input=false", "-no-color", "-var-file=" + t.settings()}
+	if t.Leak != "" {
+		args = append(args, "-var=leak="+t.Leak)
+	}
+	if err := t.run(limit, args...); err != nil {
 		return err
 	}
 	return os.WriteFile(t.built(), nil, 0o600)
@@ -118,10 +122,13 @@ func (t *Tofu) Destroy(lab Lab, limit time.Duration) error {
 		"-var=lab_id="+lab.ID, "-var=expires_at="+lab.ExpiresAt.UTC().Format(time.RFC3339))
 }
 
-// Machines returns the machine names and instance IDs as JSON.
-func (t *Tofu) Machines() ([]byte, error) {
-	cmd := t.command(time.Minute, "output", "-json", "instance_ids")
-	return cmd.Output()
+// Output returns one output of terraform/lab that is a plain text.
+func (t *Tofu) Output(name string) (string, error) {
+	out, err := t.command(time.Minute, "output", "-raw", name).Output()
+	if err != nil {
+		return "", fmt.Errorf("tofu output %s: %w", name, err)
+	}
+	return string(out), nil
 }
 
 // command prepares an OpenTofu run that outlives us safely:

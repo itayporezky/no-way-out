@@ -93,6 +93,21 @@ func TestTofuIgnoresSettingsFromTheShell(t *testing.T) {
 	}
 }
 
+// 'range test -leak' must reach OpenTofu, and nothing else may.
+func TestTofuLeak(t *testing.T) {
+	for leak, want := range map[string]bool{"": false, "dns-on": true} {
+		tofu := open(t, fakeRepo(t, `echo "$*"`))
+		tofu.Leak = leak
+		if err := tofu.Apply(time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		data, _ := os.ReadFile(filepath.Join(tofu.Dir, "tofu.log"))
+		if got := strings.Contains(string(data), "-var=leak=dns-on"); got != want || strings.Contains(string(data), "leak") != want {
+			t.Errorf("leak %q: OpenTofu got %s", leak, data)
+		}
+	}
+}
+
 func TestOnlyOneAtATime(t *testing.T) {
 	root := fakeRepo(t, `true`)
 	first := open(t, root)
