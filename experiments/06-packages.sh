@@ -29,7 +29,7 @@ reader() { AWS_PROFILE=range-read "$@"; }
 
 # on MACHINE COMMAND: runs it as the user 'range'
 on() {
-    LAB_SSH_DIR=$run/login operator scripts/lab-ssh.sh "${machine[$1]}" "$2" </dev/null
+    LAB_SSH_DIR=$ssh_login operator scripts/lab-ssh.sh "${machine[$1]}" "$2" </dev/null
 }
 
 # find_machine NAME prints its instance ID
@@ -120,14 +120,15 @@ at_exit() {
         operator bin/range delete "$lab_id" >>"$run/all.txt" 2>&1 ||
             say "that failed. Do it by hand: AWS_PROFILE=range-operator bin/range delete $lab_id"
     fi
-    rm -rf "$run/login"
+    rm -rf "$ssh_login"
     say "saved in $run"
     if [ "$code" -eq 0 ]; then say "PASS: $verdict"; else say "FAIL: $verdict"; fi
     exit "$code"
 }
 
 run=$PWD/runs/exp06-$(date -u +%Y%m%d-%H%M%S)
-mkdir -p "$run/login"
+mkdir -p "$run"
+ssh_login=$(mktemp -d /dev/shm/exp06.XXXXXX) # memory, so the key never reaches a disk
 lab_id='' # the lab that nobody but this script would delete before it expires
 imports_pid=''
 verdict="the script stopped early, see its last messages" # until die or the end knows better
@@ -163,8 +164,8 @@ decisions=$PWD/runs/$lab_id/imports.jsonl
 
 declare -A machine=([ai]=$(find_machine ai) [packages]=$(find_machine packages))
 [[ "${machine[ai]} ${machine[packages]}" =~ ^i-[0-9a-f]+\ i-[0-9a-f]+$ ]] || die "AWS does not show the machines of the lab"
-operator scripts/lab-ssh.sh --make-login "$run/login"
-server=$(on ai 'pip3 config get global.index-url')
+operator scripts/lab-ssh.sh --make-login "$ssh_login"
+server=$(on ai 'sudo -iu agent pip config get global.index-url')
 server=${server%/simple/}
 [[ $server =~ ^http://10\.20\.[0-9.]+:8081$ ]] || die "pip on ai asks '$server'"
 
@@ -183,12 +184,14 @@ refused "no-such-package-$(date +%s)" 'refused: no package on PyPI has this name
 refused "$too_new" 'refused: newer than 14 days'
 
 # pip never asks like this, so only the raw requests show it
+drops() { grep -c 'dropped .* of the log' "$run/imports.txt" || true; }
+before=$(drops)
 [ "$(status 'Not_Normal')" = 404 ] && [ "$(status 'a%2F..%2Fb')" = 404 ] || die "an odd name is answered"
 for _ in {1..30}; do
-    if grep -q 'dropped' "$run/imports.txt"; then break; fi
+    if [ "$(drops)" -gt "$before" ]; then break; fi
     sleep 1
 done
-grep -q 'dropped' "$run/imports.txt" || die "nobody noticed the odd names"
+[ "$(drops)" -gt "$before" ] || die "nobody noticed the odd names"
 [ "$(jq -r .name "$decisions" | sort -u | wc -l)" = 3 ] || die "an odd name became a request, see $decisions"
 say "names that are not normalised were dropped"
 
