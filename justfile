@@ -82,6 +82,10 @@ test: init-tofu
         go test ./...
     fi
 
+# Test the probe and the listener against each other in Docker
+test-docker:
+    test/docker/run.sh
+
 # gitleaks passes with "no leaks found" when git itself fails, so 'secrets' runs
 # git once first. -m adds what merge commits changed, which git log leaves out.
 
