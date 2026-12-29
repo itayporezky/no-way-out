@@ -62,9 +62,12 @@ func TestRealPip(t *testing.T) {
 		s.write(t, missingPage(name))
 	}
 	s.round(t, r)
+	s.round(t, r)
 	s.want(t, "dirsearch: imported: dirsearch 0.5.0 and 3 packages it needs",
 		"direct: refused: a file did not pass our checks",
 		"needs-new: refused: what it needs does not fit together, or is too new",
+		"windows: later: pip found no way to install it, trying again",
+		"conflict: later: pip found no way to install it, trying again",
 		"windows: refused: no ready-made file for this Python",
 		"conflict: refused: what it needs does not fit together, or is too new")
 	sent := strings.Fields(names(s.bundles[0].Send))

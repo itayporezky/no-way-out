@@ -86,8 +86,7 @@ func (w *Worker) resolve(ctx context.Context, name string, before time.Time) ([]
 	cmd.WaitDelay = 10 * time.Second
 	err := cmd.Run()
 	if limit.Err() != nil {
-		// It tries one old version after the other. Trying again would take as long
-		return nil, noFit(fmt.Errorf("pip took more than %v", pipTime))
+		err = errSlow
 	}
 	if err != nil {
 		return nil, w.whyPipFailed(ctx, name, before, messages.String(), err)
@@ -95,35 +94,54 @@ func (w *Worker) resolve(ctx context.Context, name string, before time.Time) ([]
 	return report.Bytes(), nil
 }
 
-var noMatch = regexp.MustCompile(`No matching distribution found for ([A-Za-z0-9][A-Za-z0-9._-]*)`)
+var errSlow = fmt.Errorf("it took more than %v", pipTime)
 
-// whyPipFailed finds the reason in pip's messages: pip ends with 1 whatever happens. What
-// we do not know is tried again, and we see the message.
+var (
+	noMatch = regexp.MustCompile(`No matching distribution found for ([A-Za-z0-9][A-Za-z0-9._-]*)`)
+	// What pip says about its connection to PyPI, and about "too many requests" or an error there
+	badWeb = regexp.MustCompile(`connection broken|Max retries exceeded|HTTP error (429|5[0-9][0-9]) `)
+)
+
+// whyPipFailed finds the reason in pip's messages: pip ends with 1 whatever happens. If the
+// network can be the reason too, a second or third try must end the same way.
 func (w *Worker) whyPipFailed(ctx context.Context, name string, before time.Time, messages string, err error) error {
 	cause := fmt.Errorf("pip: %w: %+q", err, messages[max(0, len(messages)-500):])
+	const noWay = "pip found no way to install it"
+	code := -1
+	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
+		code = exit.ExitCode()
+	}
 	has := func(text string) bool { return strings.Contains(messages, text) }
 	switch missing := noMatch.FindStringSubmatch(messages); {
-	case has("connection broken"):
+	case badWeb.MatchString(messages):
 		return noPyPI(cause)
+	case errors.Is(err, errSlow), // it tries one old version after the other, or PyPI is slow
+		has("ResolutionImpossible"), has("resolution-too-deep"):
+		return unsure(cause, 2, noWay, noFitText)
 	case missing != nil:
-		// pip says the same if PyPI had an error for this name, so look again
+		final := noFitText
 		needed := normalise(missing[1])
-		var why *outcome
-		if err := w.lookUp(ctx, needed, before); errors.As(err, &why) && why.result == Later {
-			return err
-		}
 		if needed == name {
-			return noWheel(cause)
+			final = noWheelText
 		}
-		return noFit(cause)
-	case has("ResolutionImpossible"), has("resolution-too-deep"):
-		return noFit(cause)
+		// pip says the same if PyPI had an error for this name, so look for ourselves
+		var why *outcome
+		if err := w.lookUp(ctx, needed, before); errors.As(err, &why) {
+			if why.result == Later {
+				return err
+			}
+			return refuse(cause, "%s", final) // PyPI has nothing that could be right
+		}
+		return unsure(cause, 2, noWay, final)
 	case has("cannot declare direct URL dependencies"), // pip's own rule
 		has("Resource temporarily unavailable"), // it tried to start a program
-		has("No space left on device"):
+		has("No space left on device"),
+		code == 137: // killed, because it used up its memory
 		return badFile(cause)
+	case code == 125 || code == -1: // Docker did not start it. That is a problem on our side
+		return cause
 	}
-	return noPyPI(cause)
+	return unsure(cause, 3, noWay, "pip cannot work out what it needs")
 }
 
 // install is one package in pip's report:

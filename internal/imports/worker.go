@@ -87,6 +87,7 @@ type pending struct {
 	// checked is set when only the copy is missing. A retry must not ask PyPI again: the
 	// package server decides whether a copy fails, and could send signals out that way.
 	checked []File
+	failed  int // tries that count, see outcome.tries. For the check, and then again for the copy
 }
 
 func (w *Worker) start() (*run, error) {
@@ -156,6 +157,11 @@ func (r *run) answer(ctx context.Context) error {
 				return err // a problem on our side, such as a full disk
 			}
 			decision.Result, decision.Reason = why.result, why.reason
+			if why.tries > 0 {
+				if request.failed++; request.failed == why.tries {
+					decision.Result, decision.Reason = Refused, why.final
+				}
+			}
 		}
 		if decision.Result == Later {
 			request.again = time.Now().Add(retryPause)

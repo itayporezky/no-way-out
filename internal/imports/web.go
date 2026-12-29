@@ -140,7 +140,7 @@ func (w *Worker) lookUp(ctx context.Context, name string, before time.Time) erro
 	case oldWheel:
 		return nil
 	case oldFile || !usable:
-		return noWheel(nil)
+		return noWheel()
 	default:
 		return refuse(nil, "newer than %d days", w.Limits.MinAgeDays)
 	}

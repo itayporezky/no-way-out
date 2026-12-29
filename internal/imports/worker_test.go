@@ -3,7 +3,9 @@ package imports
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -64,6 +66,7 @@ func TestRefuse(t *testing.T) {
 		ask    string
 		change func(*setup)
 		want   string
+		tries  int // if it needs more than one, because the network could be the reason
 	}{
 		"too new":     {ask: "brand-new", want: "refused: newer than 14 days"},
 		"old enough":  {ask: "old", want: "imported: old 1.0 and 0 packages it needs"},
@@ -91,9 +94,15 @@ func TestRefuse(t *testing.T) {
 		"needs a missing one": {ask: "old", change: func(s *setup) {
 			s.pipFails("old", "ERROR: No matching distribution found for nothere>=1 (from old)")
 		}, want: fit},
-		"conflict": {ask: "old", change: func(s *setup) { s.pipFails("old", "ERROR: ResolutionImpossible: for help visit") }, want: fit},
+		"conflict": {ask: "old", change: func(s *setup) { s.pipFails("old", "ERROR: ResolutionImpossible: for help visit") }, want: fit, tries: 2},
 		"another Python": {ask: "old", change: func(s *setup) { s.pipFails("old", "ERROR: No matching distribution found for old") },
-			want: "refused: no ready-made file for this Python"},
+			want: "refused: no ready-made file for this Python", tries: 2},
+		"not old enough": {ask: "dirsearch", change: func(s *setup) {
+			s.change("idna", func(r *release) { r.days = 1 })
+			s.pipFails("dirsearch", "ERROR: No matching distribution found for idna (from requests)")
+		}, want: fit},
+		"nobody knows": {ask: "old", change: func(s *setup) { s.pipFails("old", "ERROR: something new") },
+			want: "refused: pip cannot work out what it needs", tries: 3},
 		"code wanted to run": {ask: "old", change: func(s *setup) {
 			s.pipFails("old", "ERROR: Could not install packages due to an OSError: [Errno 11] Resource temporarily unavailable")
 		}, want: file},
@@ -104,8 +113,20 @@ func TestRefuse(t *testing.T) {
 				test.change(s)
 			}
 			s.write(t, missingPage(test.ask))
-			s.round(t, s.start(t))
-			s.want(t, test.ask+": "+test.want)
+			r := s.start(t)
+			s.round(t, r)
+			tries := 1
+			for ; len(r.waiting) > 0 && tries < 10; tries++ {
+				s.round(t, r)
+			}
+			if test.tries == 0 {
+				s.want(t, test.ask+": "+test.want)
+			} else {
+				s.want(t, test.ask+": later: pip found no way to install it, trying again", test.ask+": "+test.want)
+			}
+			if tries != max(1, test.tries) {
+				t.Errorf("final after %d tries", tries)
+			}
 			// Nothing is downloaded after the limit is reached
 			if wheels, _ := filepath.Glob(filepath.Join(s.worker.Cache, "wheels", "*")); name == "too big" && len(wheels) != 2 {
 				t.Errorf("%d files in the cache, want idna and requests", len(wheels))
@@ -173,10 +194,57 @@ func TestLater(t *testing.T) {
 
 func TestPipLosesTheConnection(t *testing.T) {
 	s := newSetup(t, tools())
-	s.pipFails("old", "WARNING: Retrying (Retry(total=0)) after connection broken by 'x'\nERROR: No matching distribution found for old")
+	r := s.start(t)
 	s.write(t, missingPage("old"))
-	s.round(t, s.start(t))
-	s.want(t, "old: later: PyPI does not answer, trying again")
+	for _, message := range []string{ // of the real pip 26.3.1
+		"WARNING: Retrying (Retry(total=0)) after connection broken by 'x'\nERROR: No matching distribution found for old",
+		"ERROR: Could not install packages due to an OSError: HTTPConnectionPool(host='x', port=1): Max retries exceeded with url: /x",
+		"  ERROR: HTTP error 429 while getting http://x/x.whl.metadata\nERROR: 429 Client Error: Too Many Requests for url: http://x",
+	} {
+		s.pipFails("old", message)
+		for range 5 {
+			s.round(t, r)
+		}
+	}
+	s.want(t, "old: later: PyPI does not answer, trying again") // and never a refusal
+}
+
+// One error of PyPI, which pip does not mention, must not refuse a package for ever.
+func TestPyPIFailsOnce(t *testing.T) {
+	s := newSetup(t, tools())
+	r := s.start(t)
+	s.pipFails("dirsearch", "ERROR: No matching distribution found for idna (from requests)")
+	s.write(t, missingPage("dirsearch"))
+	s.round(t, r)
+	_ = os.Remove(filepath.Join(s.pip, "dirsearch.error"))
+	s.round(t, r)
+	s.want(t, "dirsearch: later: pip found no way to install it, trying again",
+		"dirsearch: imported: dirsearch 0.5.0 and 3 packages it needs")
+}
+
+func TestWhyPipFailed(t *testing.T) {
+	exit := func(code int) error { return exec.Command("sh", "-c", fmt.Sprintf("exit %d", code)).Run() }
+	for name, test := range map[string]struct {
+		messages string
+		err      error
+		want     Result // of the first try. "" for a problem on our side, which ends the worker
+		tries    int
+	}{
+		"slow":                  {err: errSlow, want: Later, tries: 2},
+		"slow, because of PyPI": {messages: "WARNING: Retrying after connection broken by 'ReadTimeoutError'", err: errSlow, want: Later},
+		"out of memory":         {err: exit(137), want: Refused},
+		"Docker is off":         {err: exit(125)},
+		"no Docker":             {err: exec.ErrNotFound},
+	} {
+		err := (&Worker{}).whyPipFailed(t.Context(), "a", time.Now(), test.messages, test.err)
+		var why *outcome
+		if !errors.As(err, &why) {
+			why = &outcome{}
+		}
+		if why.result != test.want || why.tries != test.tries {
+			t.Errorf("%s: got %v after %d tries", name, err, why.tries)
+		}
+	}
 }
 
 // For a dependency, pip says "no matching distribution" also when PyPI had an error.
@@ -294,7 +362,7 @@ func TestRestart(t *testing.T) {
 	s.write(t, missingPage("httpx")+missingPage("colorama"))
 	s.round(t, r)
 	s.want(t, "dirsearch: imported: dirsearch 0.5.0 and 3 packages it needs",
-		"old: later: PyPI does not answer, trying again",
+		"old: later: pip found no way to install it, trying again",
 		"old: imported: old 1.0 and 0 packages it needs",
 		"httpx: imported: httpx 0.28.1 and 1 packages it needs",
 		"colorama: refused: over the limit of 3 requests")

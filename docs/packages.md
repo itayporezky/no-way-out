@@ -201,6 +201,7 @@ between their two pages, the first one is there without the second, until the ne
 | | `refused: newer than 14 days` |
 | | `refused: no ready-made file for this Python` |
 | | `refused: what it needs does not fit together, or is too new` |
+| | `refused: pip cannot work out what it needs` |
 | | `refused: a file did not pass our checks` |
 | | `refused: NAME VERSION is listed as malware, MAL-2030-1` |
 | `later` | `later: PyPI does not answer, trying again` |
