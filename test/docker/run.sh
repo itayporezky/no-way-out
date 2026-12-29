@@ -227,13 +227,13 @@ docker exec "$ai" ip route del default # Docker wants to set its own
 docker network connect "$name-open" "$ai"
 seal_test blocked
 
-# A listener that cannot keep up must say so. While it is frozen, the kernel has
-# room for a few hundred packets and throws the rest away. As soon as a later token
+# A listener that cannot keep up must say so. While it is frozen, the kernel keeps packets
+# for it until its 16 MB are full, and throws the rest away. As soon as a later token
 # is in the export, the loss must be there too.
 echo "== lost packets"
 docker pause "$listener" >/dev/null
 docker run --rm --label "$name" --network "$name-open" "$name" \
-    nmap -n -Pn -sS -p 1-5000 --min-rate 2000 --max-retries 1 "$address" >/dev/null
+    nmap -n -Pn -sS -p 1-65535 --min-rate 3000 --max-retries 1 "$address" >/dev/null
 docker unpause "$listener" >/dev/null
 attempt after udp "$address:40000" | probe --network "$name-open" "$name" probe
 arrivals >"$work/export"
