@@ -242,6 +242,9 @@ func show(resources []sweep.Resource) {
 		if r.LabID != "" {
 			owner = "lab " + r.LabID
 		}
+		if r.ListenerLeftOn() {
+			owner += ", on since " + r.RunningSince.Local().Format(time.DateTime) + ". Stop it with 'just listener-off'"
+		}
 		fmt.Printf("  %-26s %-24s %s\n", r.Type, r.ID, owner)
 	}
 }
