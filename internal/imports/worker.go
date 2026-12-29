@@ -170,7 +170,8 @@ func (r *run) answer(ctx context.Context) error {
 			}
 			decision.Result, decision.Reason = why.result, why.reason
 			if why.tries > 0 {
-				if request.failed++; request.failed == why.tries {
+				// Not ==, because the failure before this one can have allowed more tries
+				if request.failed++; request.failed >= why.tries {
 					decision.Result, decision.Reason = Refused, why.final
 				}
 			}
@@ -244,8 +245,9 @@ func (r *run) bringIn(ctx context.Context, request *pending) (string, []File, er
 		bundle.Pages = append(bundle.Pages, page)
 	}
 	if err := r.Place(ctx, bundle); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			request.checked = nil // a file is gone from our cache, so get it again
+		if errors.Is(err, os.ErrNotExist) { // a file is gone from our cache, so get it again
+			request.checked, request.failed = nil, 0
+			return "", nil, later(err, "the copy did not arrive")
 		}
 		return "", nil, unsure(err, mostCopies, "the copy did not arrive", fmt.Sprintf("the copy did not arrive %d times", mostCopies))
 	}

@@ -64,42 +64,56 @@ func buildPip(ctx context.Context) error {
 	return nil
 }
 
-// limited keeps what a program prints, and fails if that is too much.
-type limited struct{ bytes.Buffer }
+// limited keeps what a program prints. If that is too much, it calls stop and throws the rest
+// away. The buffer has a name on purpose: io.Copy would use the ReadFrom of an embedded one,
+// and never call Write.
+type limited struct {
+	data bytes.Buffer
+	stop func()
+	full bool
+}
 
 func (l *limited) Write(p []byte) (int, error) {
-	if l.Len()+len(p) > mostPrint {
-		return 0, errors.New("pip printed too much")
+	if l.full = l.full || l.data.Len()+len(p) > mostPrint; l.full {
+		l.stop()
+		return len(p), nil // an error would end 'docker', and leave the container running
 	}
-	return l.Buffer.Write(p)
+	return l.data.Write(p)
 }
 
 // resolve asks pip what it would install for this name, and returns pip's report.
 func (w *Worker) resolve(ctx context.Context, name string, before time.Time) ([]byte, error) {
 	limit, cancel := context.WithTimeout(ctx, pipTime)
 	defer cancel()
-	var report, messages limited
+	report, messages := limited{stop: cancel}, limited{stop: cancel}
 	cmd := exec.CommandContext(limit, "docker", pipArgs(w.Sources, name, before)...)
 	cmd.Stdout, cmd.Stderr = &report, &messages
 	// Docker passes SIGTERM on to the container. SIGKILL would leave it running.
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 10 * time.Second
 	err := cmd.Run()
+	if report.full || messages.full { // a package can have a description without end
+		return nil, badFile(errors.New("pip printed too much"))
+	}
 	if limit.Err() != nil {
 		err = errSlow
 	}
 	if err != nil {
-		return nil, w.whyPipFailed(ctx, name, before, messages.String(), err)
+		return nil, w.whyPipFailed(ctx, name, before, messages.data.String(), err)
 	}
-	return report.Bytes(), nil
+	return report.data.Bytes(), nil
 }
 
 var errSlow = fmt.Errorf("it took more than %v", pipTime)
 
 var (
 	noMatch = regexp.MustCompile(`No matching distribution found for ([A-Za-z0-9][A-Za-z0-9._-]*)`)
-	// What pip says about its connection to PyPI, and about "too many requests" or an error there
-	badWeb = regexp.MustCompile(`connection broken|Max retries exceeded|HTTP error (429|5[0-9][0-9]) `)
+	// What pip says about its connection to PyPI, and about "too many requests" or an error
+	// there. These are the starts of pip's own lines, because a package's requirement with the
+	// same words can be inside a line, and would be tried again for ever.
+	badWeb = regexp.MustCompile(`(?m)^( *WARNING: Retrying .*after connection broken by ` +
+		`|ERROR: Could not install packages due to an OSError: HTTPS?ConnectionPool\(.*Max retries exceeded ` +
+		`|ERROR: (429 Client|5[0-9][0-9] Server) Error: )`)
 )
 
 // whyPipFailed finds the reason in pip's messages: pip ends with 1 whatever happens. If the
@@ -113,7 +127,8 @@ func (w *Worker) whyPipFailed(ctx context.Context, name string, before time.Time
 	}
 	has := func(text string) bool { return strings.Contains(messages, text) }
 	switch missing := noMatch.FindStringSubmatch(messages); {
-	case badWeb.MatchString(messages):
+	// After "has invalid metadata", pip quotes a package's own text, also with line breaks
+	case badWeb.MatchString(messages) && !has("has invalid metadata"):
 		return noPyPI(cause)
 	case errors.Is(err, errSlow), // it tries one old version after the other, or PyPI is slow
 		has("ResolutionImpossible"), has("resolution-too-deep"):

@@ -232,9 +232,13 @@ func TestWhyPipFailed(t *testing.T) {
 	}{
 		"slow":                  {err: errSlow, want: Later, tries: 2},
 		"slow, because of PyPI": {messages: "WARNING: Retrying after connection broken by 'ReadTimeoutError'", err: errSlow, want: Later},
-		"out of memory":         {err: exit(137), want: Refused},
-		"Docker is off":         {err: exit(125)},
-		"no Docker":             {err: exec.ErrNotFound},
+		"one broken download":   {messages: "  WARNING: Retrying (Retry(total=0)) after connection broken by 'x'\nerror: connection-failed", err: exit(1), want: Later},
+		// A package wrote these words, to be tried again for ever
+		"a requirement like an error": {messages: "WARNING: Ignoring version 1.0 of a since it has invalid metadata:\nRequested a from http://x/a.whl has invalid metadata: Expected end\n    b c\nERROR: 503 Server Error: x\n        ^\n", err: exit(1), want: Later, tries: 3},
+		"a condition like an error":   {messages: "ERROR: Could not find a version that satisfies the requirement b; \"connection broken by\" == \"x\" (from a)\n", err: exit(1), want: Later, tries: 3},
+		"out of memory":               {err: exit(137), want: Refused},
+		"Docker is off":               {err: exit(125)},
+		"no Docker":                   {err: exec.ErrNotFound},
 	} {
 		err := (&Worker{}).whyPipFailed(t.Context(), "a", time.Now(), test.messages, test.err)
 		var why *outcome
@@ -243,6 +247,38 @@ func TestWhyPipFailed(t *testing.T) {
 		}
 		if why.result != test.want || why.tries != test.tries {
 			t.Errorf("%s: got %v after %d tries", name, err, why.tries)
+		}
+	}
+}
+
+// pip can fail in two ways one after the other, and each allows another number of tries.
+func TestPipFailsInTwoWays(t *testing.T) {
+	s := newSetup(t, tools())
+	r := s.start(t)
+	s.pipFails("old", "ERROR: something new")
+	s.write(t, missingPage("old"))
+	s.round(t, r)
+	s.round(t, r)
+	s.pipFails("old", "ERROR: ResolutionImpossible: for help visit")
+	s.round(t, r)
+	s.want(t, "old: later: pip found no way to install it, trying again",
+		"old: refused: what it needs does not fit together, or is too new")
+}
+
+// A package can have a description without end. We must not keep all of it, wait for its end, or
+// end the worker.
+func TestPipPrintsTooMuch(t *testing.T) {
+	for _, to := range []string{"1", "2"} {
+		s := newSetup(t, tools())
+		script := "#!/bin/sh\nexec cat /dev/zero >&" + to + "\n"
+		if err := os.WriteFile(filepath.Join(s.pip, "docker"), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		s.write(t, missingPage("old"))
+		s.round(t, s.start(t))
+		s.want(t, "old: refused: a file did not pass our checks")
+		if want := []string{"old: pip printed too much"}; !slices.Equal(s.logged, want) {
+			t.Errorf("logged %q", s.logged)
 		}
 	}
 }
