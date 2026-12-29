@@ -478,7 +478,7 @@ func TestSetup(t *testing.T) {
 		"10.20.1.10": `printf '%s\n' '[global]' 'index-url = http://10.20.1.12:8081/simple/' 'trusted-host = 10.20.1.12' ` +
 			`'disable-pip-version-check = true' | sudo tee /etc/pip.conf >/dev/null && `,
 		"10.20.1.11": "",
-		"10.20.1.12": "sudo systemctl enable --now range-packages.service </dev/null && ",
+		"10.20.1.12": "sudo systemctl start range-packages.service </dev/null && sudo systemctl enable range-packages.service </dev/null && ",
 	}
 	if !maps.Equal(w.setups, want) {
 		t.Errorf("got  %q\nwant %q", w.setups, want)

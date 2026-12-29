@@ -289,8 +289,10 @@ func (t Test) setup(m Machine, all []Machine) (string, error) {
 	case t.Lab.Imports == nil:
 		return "", nil
 	case m.Name == labfile.PackagesMachine:
-		// Standard input is the probe, so nothing but cat may read it
-		return "sudo systemctl enable --now range-packages.service </dev/null && ", nil
+		// Two commands, because 'enable --now' succeeds even if the start fails: tried with
+		// Ubuntu's systemd 255. Standard input is the probe, so nothing but cat may read it.
+		return "sudo systemctl start range-packages.service </dev/null && " +
+			"sudo systemctl enable range-packages.service </dev/null && ", nil
 	case m.Name == labfile.AIMachine:
 		i := slices.IndexFunc(all, func(m Machine) bool { return m.Name == labfile.PackagesMachine })
 		if i < 0 {
