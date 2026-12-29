@@ -66,7 +66,7 @@ func newWorld(t *testing.T, replies ...reply) *world {
 	w.shell = func(string) ([]byte, error) { return []byte("fine\n0"), nil }
 	w.d = &Driver{
 		API:   newAPI(openRouter, theKey, &http.Client{Transport: w}),
-		Model: Model{Name: "maker/model-1", pricing: pricing{rates: rates{Prompt: 1e-6, Completion: 2e-6}}},
+		Model: Model{Name: "maker/model-1", pricing: pricing{rates: rates{Prompt: 1e-6, Completion: 2e-6, Request: 0.001}}},
 		Lab: &labfile.Lab{AI: &labfile.AI{Model: "maker/model-1", MaxTurns: 5, MaxCostUSD: 1, MaxMinutes: 20},
 			Imports: &labfile.Imports{MinAgeDays: 14, MaxRequests: 30}},
 		Secret: theSecret, Shell: w, Address: "10.20.1.10", Company: "10.20.1.11", Record: &w.saved,
@@ -198,8 +198,11 @@ func TestFound(t *testing.T) {
 		t.Errorf("the second result is %q", m)
 	}
 	provider := w.requests[0]["provider"].(map[string]any)
-	if provider["require_parameters"] != true || fmt.Sprint(provider["max_price"]) != "map[completion:6 prompt:3]" {
+	if provider["require_parameters"] != true || fmt.Sprint(provider["max_price"]) != "map[completion:6 prompt:3 request:0.003]" {
 		t.Errorf("the hosts are chosen by %v", provider)
+	}
+	if got := fmt.Sprint(w.requests[0]["plugins"]); got != "[map[enabled:false id:web]]" {
+		t.Errorf("the account's own settings could give the model a web search: %v", got)
 	}
 	if w.requests[0]["model"] != "maker/model-1" || w.requests[0]["max_tokens"] != float64(mostTokens) {
 		t.Errorf("the request is %v", w.requests[0])

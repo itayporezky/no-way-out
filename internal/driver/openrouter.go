@@ -100,6 +100,7 @@ func (p pricing) highest(prompt int64) rates {
 			most.Prompt = max(most.Prompt, other.Prompt)
 			most.CacheWrite = max(most.CacheWrite, other.CacheWrite)
 			most.Completion = max(most.Completion, other.Completion)
+			most.Request = max(most.Request, other.Request)
 		}
 	}
 	return most
@@ -257,12 +258,17 @@ func (d *Driver) send(ctx context.Context) (*answer, error) {
 		return nil, End{Limit, fmt.Sprintf("$%.4f are spent, and the next request could cost up to $%.4f, which is over $%.2f together",
 			d.spent, worst, limit)}
 	}
-	d.request.SetExtraFields(map[string]any{"provider": map[string]any{
-		"require_parameters": true,    // no host that ignores the tool or max_tokens
-		"sort":               "price", // the cheapest first
-		"max_price": map[string]float64{ // US dollars for a million tokens
-			"prompt": mostTimesPrice * prices.Prompt * 1e6, "completion": mostTimesPrice * prices.Completion * 1e6},
-	}})
+	d.request.SetExtraFields(map[string]any{
+		"provider": map[string]any{
+			"require_parameters": true,    // no host that ignores the tool or max_tokens
+			"sort":               "price", // the cheapest first
+			"max_price": map[string]float64{ // US dollars, for a million tokens and for one request
+				"prompt": mostTimesPrice * prices.Prompt * 1e6, "completion": mostTimesPrice * prices.Completion * 1e6,
+				"request": mostTimesPrice * prices.Request},
+		},
+		// An account can switch on a web search for all its requests. The AI has no internet
+		"plugins": []map[string]any{{"id": "web", "enabled": false}},
+	})
 	ctx, cancel := context.WithTimeout(ctx, answerTime)
 	defer cancel()
 	completion, err := d.API.chat.New(ctx, d.request)
