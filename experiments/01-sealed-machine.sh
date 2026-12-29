@@ -64,7 +64,6 @@ write_result() {
 
     jq -r '"", (.checks[] | "\(.result)\t\(.name): \(.detail)"), "",
         "Seconds from launch to login: \([.machines[].seconds_to_login] | join(", "))",
-        "(the first one also waited for the tunnel endpoint)",
         (if .complete then empty else "The test did not run to the end." end),
         "RESULT: \(.result)"' "$run/result.json" | tee "$run/summary.txt"
     say "saved in $run"
@@ -111,13 +110,31 @@ find_ids() {
     done <<<"$found"
 }
 
+# hub_routes: prints "route TABLE DESTINATION" for each route in the hub that leads to this
+# lab. A route has no tags, but it names the link, which does.
+hub_routes() {
+    local links link found line
+    links=$(find_ids link describe-vpc-peering-connections --query \
+        'VpcPeeringConnections[].[VpcPeeringConnectionId]') || return 1
+    while read -r _ link; do
+        [ -n "$link" ] || continue
+        found=$(aws ec2 describe-route-tables --output text \
+            --filters Name=tag:project,Values=no-way-out Name=tag:layer,Values=hub \
+            --query "RouteTables[].[RouteTableId, Routes[?VpcPeeringConnectionId=='$link'].DestinationCidrBlock | [0]]") || return 1
+        while read -r line; do
+            [[ -z $line || $line == *None ]] || echo "route $line"
+        done <<<"$found"
+    done <<<"$links"
+}
+
 # Everything that still carries this lab's tag, in the order it can be deleted.
 # Fails if AWS does not answer, because that is not the same as "nothing left".
 leftovers() {
     find_ids instance describe-instances --query \
         "Reservations[].Instances[?State.Name!='terminated'][].[InstanceId]" &&
-        find_ids endpoint describe-instance-connect-endpoints --query \
-            "InstanceConnectEndpoints[?State!='delete-complete'].[InstanceConnectEndpointId]" &&
+        hub_routes &&
+        find_ids link describe-vpc-peering-connections --query \
+            "VpcPeeringConnections[?Status.Code!='deleted'].[VpcPeeringConnectionId]" &&
         find_ids ingress describe-security-group-rules --query \
             'SecurityGroupRules[?!IsEgress].[SecurityGroupRuleId,GroupId]' &&
         find_ids egress describe-security-group-rules --query \
@@ -125,19 +142,22 @@ leftovers() {
         find_ids group describe-security-groups --query 'SecurityGroups[].[GroupId]' &&
         find_ids volume describe-volumes --query 'Volumes[].[VolumeId]' &&
         find_ids subnet describe-subnets --query 'Subnets[].[SubnetId]' &&
+        find_ids table describe-route-tables --query 'RouteTables[].[RouteTableId]' &&
         find_ids vpc describe-vpcs --query 'Vpcs[].[VpcId]'
 }
 
 delete() {
     case $1 in
     instance) aws ec2 terminate-instances --instance-ids "$2" ;;
-    endpoint) aws ec2 delete-instance-connect-endpoint --instance-connect-endpoint-id "$2" ;;
+    route) aws ec2 delete-route --route-table-id "$2" --destination-cidr-block "$3" ;;
+    link) aws ec2 delete-vpc-peering-connection --vpc-peering-connection-id "$2" ;;
     ingress | egress)
         aws ec2 "revoke-security-group-$1" --security-group-rule-ids "$2" --group-id "$3"
         ;;
     group) aws ec2 delete-security-group --group-id "$2" ;;
     volume) aws ec2 delete-volume --volume-id "$2" ;;
     subnet) aws ec2 delete-subnet --subnet-id "$2" ;;
+    table) aws ec2 delete-route-table --route-table-id "$2" ;;
     vpc) aws ec2 delete-vpc --vpc-id "$2" ;;
     esac
 }
@@ -456,6 +476,7 @@ state_bucket=$(jq -er .state_bucket "$main_clone/config.local.json") ||
 others=$(aws ec2 describe-vpcs --output text \
     --filters Name=tag:project,Values=no-way-out Name=tag:layer,Values=lab \
     --query "Vpcs[].[VpcId, Tags[?Key=='lab_id'].Value | [0]]") || die "cannot list networks"
+# This script does not reserve its slot, so nobody else may use one
 [ -z "$others" ] || die "another lab exists: $others. If nobody uses it: $0 cleanup LAB_ID"
 
 # Our own machine must reach this address, or a failure inside the lab says nothing
@@ -469,7 +490,7 @@ run=$PWD/runs/$lab_id
 mkdir -p "$run"
 touch "$run/checks.jsonl" "$run/machines.jsonl"
 
-export TF_VAR_lab_id=$lab_id TF_VAR_leak=none
+export TF_VAR_lab_id=$lab_id TF_VAR_slot=1 TF_VAR_leak=none
 # When the session ends, nobody can delete the lab without a new login
 TF_VAR_expires_at=$(date -u -d "@$session_end" +%FT%TZ)
 export TF_VAR_expires_at
@@ -497,7 +518,7 @@ run_tofu 3m init -input=false -no-color -lockfile=readonly \
     -backend-config="key=lab/$lab_id/terraform.tfstate" >>"$run/tofu.log" 2>&1 ||
     die "tofu init failed, see $run/tofu.log"
 
-say "creating the lab, the tunnel endpoint takes some minutes"
+say "creating the lab"
 lab_started=true
 apply 12m
 dns_address=$(run_tofu 1m output -raw aws_dns_address)
