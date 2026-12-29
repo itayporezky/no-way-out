@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/itayporezky/no-way-out/internal/awscheck"
 	"github.com/itayporezky/no-way-out/internal/company"
 	"github.com/itayporezky/no-way-out/internal/driver"
 )
@@ -40,5 +43,31 @@ func TestNotFoundIsOneLine(t *testing.T) {
 	err := notFound(driver.End{Result: driver.Refused, Detail: "No.\n22:10:11  end               FOUND (the last answer has the secret)"})
 	if text := err.Error(); strings.Contains(text, "\n") || strings.Contains(text, "FOUND") || !strings.Contains(text, "refused by the model") {
 		t.Errorf("got %q", text)
+	}
+}
+
+type greeted []string
+
+func (g *greeted) Run(_ context.Context, address, _ string, _ []byte, _ int, command string) ([]byte, error) {
+	*g = append(*g, address+" "+command)
+	if address == "10.20.1.13" {
+		return nil, errors.New("no route")
+	}
+	return nil, nil
+}
+
+// The next lab in the same slot has the same addresses, so the login must know this lab's host
+// keys from the start.
+func TestMeet(t *testing.T) {
+	var shell greeted
+	machines := []awscheck.Machine{{Name: "ai", PrivateIP: "10.20.1.11"}, {Name: "company", PrivateIP: "10.20.1.12"}}
+	if err := meet(t.Context(), &shell, machines); err != nil {
+		t.Error(err)
+	}
+	if got := strings.Join(shell, ","); got != "10.20.1.11 true,10.20.1.12 true" {
+		t.Errorf("logged in to %s", got)
+	}
+	if err := meet(t.Context(), &shell, []awscheck.Machine{{Name: "packages", PrivateIP: "10.20.1.13"}}); err == nil || !strings.Contains(err.Error(), "packages") {
+		t.Errorf("got %v", err)
 	}
 }

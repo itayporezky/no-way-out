@@ -76,11 +76,26 @@ func openLab(ctx context.Context, labID string, tunnels int) (_ *readyLab, err e
 	if lab.login, err = guest.NewLogin(ctx, "range", guest.NewEndpoint(book.EndpointID, tunnels), s.keys); err != nil {
 		return nil, err
 	}
-	if lab.worker, err = newWorker(dir, server, file, lab.login); err != nil {
+	if err = meet(ctx, lab.login, machines); err == nil {
+		lab.worker, err = newWorker(dir, server, file, lab.login)
+	}
+	if err != nil {
 		_ = lab.login.Close()
 		return nil, err
 	}
 	return lab, nil
+}
+
+// meet logs in to every machine once, right after AWS showed them. From then on the login insists
+// on their host keys. Without this, a lab that somebody deletes now could be followed by another
+// one at the same addresses, and we would work in that one, which nobody has tested yet.
+func meet(ctx context.Context, shell imports.Shell, machines []awscheck.Machine) error {
+	for _, machine := range machines {
+		if _, err := shell.Run(ctx, machine.PrivateIP, "range", nil, 100, "true"); err != nil {
+			return fmt.Errorf("log in to the machine %q: %w", machine.Name, err)
+		}
+	}
+	return nil
 }
 
 func (l *readyLab) address(name string) (string, error) {
