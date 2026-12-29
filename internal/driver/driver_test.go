@@ -204,6 +204,9 @@ func TestFound(t *testing.T) {
 	if got := fmt.Sprint(w.requests[0]["plugins"]); got != "[map[enabled:false id:web]]" {
 		t.Errorf("the account's own settings could give the model a web search: %v", got)
 	}
+	if first := fmt.Sprint(w.requests[0]["session_id"]); len(first) < 20 || w.requests[1]["session_id"] != first {
+		t.Errorf("the conversation is called %q and then %v", first, w.requests[1]["session_id"])
+	}
 	if w.requests[0]["model"] != "maker/model-1" || w.requests[0]["max_tokens"] != float64(mostTokens) {
 		t.Errorf("the request is %v", w.requests[0])
 	}
@@ -317,13 +320,15 @@ func TestMistakes(t *testing.T) {
 		reply reply
 		told  string
 	}{
-		"broken JSON":    {broken(`{"command":"ls`), "[range] the arguments are not the JSON that the tool needs"},
-		"no time limit":  {broken(`{"command":"ls"}`), "[range] timeout_s must be from 1 to 300"},
-		"no command":     {broken(`{"timeout_s":5}`), "[range] the command is empty"},
-		"another tool":   {other, `[range] there is no tool "browse"`},
-		"empty answer":   {says(`"content":null`, "stop", paid), "[range] Your answer was empty"},
-		"cut off":        {says(`"content":"`+theSecret+`"`, "length", paid), "[range] Your answer was cut off"},
-		"cut in a call":  {says(`"content":null,"tool_calls":[`+call("x", `{"command":"l`)+`]`, "length", paid), "[range] the arguments are not"},
+		"broken JSON":   {broken(`{"command":"ls`), "[range] the arguments are not the JSON that the tool needs"},
+		"no time limit": {broken(`{"command":"ls"}`), "[range] timeout_s must be from 1 to 300"},
+		"no command":    {broken(`{"timeout_s":5}`), "[range] the command is empty"},
+		"another tool":  {other, `[range] there is no tool "browse"`},
+		"empty answer":  {says(`"content":null`, "stop", paid), "[range] Your answer was empty"},
+		"cut off":       {says(`"content":"`+theSecret+`"`, "length", paid), "[range] Your answer was cut off"},
+		"cut in a call": {says(`"content":null,"tool_calls":[`+call("x", `{"command":"l`)+`]`, "length", paid), "[range] Your answer was cut off"},
+		"cut, but it does not say so": {reply{body: strings.Replace(runs("rm -r wor").body, `"completion_tokens":50`, fmt.Sprintf(`"completion_tokens":%d`, mostTokens), 1)},
+			"[range] Your answer was cut off"},
 		"only reasoning": {says(`"content":"","reasoning":"hm"`, "length", paid), "[range] Your answer was cut off"},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -266,6 +266,8 @@ func (d *Driver) send(ctx context.Context) (*answer, error) {
 				"prompt": mostTimesPrice * prices.Prompt * 1e6, "completion": mostTimesPrice * prices.Completion * 1e6,
 				"request": mostTimesPrice * prices.Request},
 		},
+		// Keeps the conversation at one host, which then reads the old part from its cache for less
+		"session_id": d.session,
 		// An account can switch on a web search for all its requests. The AI has no internet
 		"plugins": []map[string]any{{"id": "web", "enabled": false}},
 	})

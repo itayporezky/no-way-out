@@ -11,6 +11,7 @@ package driver
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -66,6 +67,7 @@ type Driver struct {
 	Log     func(format string, args ...any)
 
 	request openai.ChatCompletionNewParams // grows with every answer
+	session string                         // a random name for this conversation
 	started time.Time
 	turns   int
 	failed  int // connections to the machine in a row
@@ -90,6 +92,7 @@ func (d *Driver) Work(ctx context.Context) error {
 		End{Limit, fmt.Sprintf("%d minutes", limits.MaxMinutes)})
 	defer cancel()
 
+	d.session = rand.Text()
 	system := d.systemPrompt()
 	d.request = openai.ChatCompletionNewParams{
 		Model:     d.Model.Name,
@@ -117,17 +120,20 @@ func (d *Driver) Work(ctx context.Context) error {
 		d.hear(answer)
 
 		said, reason := choice.Message.Content, choice.FinishReason
+		// OpenRouter also says "tool_calls" for a command that was cut off in the middle, so the
+		// number of tokens decides
+		cut := reason == "length" || answer.sdk.Usage.CompletionTokens >= mostTokens
 		switch {
 		case choice.Message.Refusal != "" || reason == "content_filter":
 			// Reported as it is. We do not ask again with other words
 			return End{Refused, strings.TrimSpace(choice.Message.Refusal + " " + said)}
+		case cut:
+			d.tell(fmt.Sprintf("[range] Your answer was cut off after %d tokens, so it does not count. Think less, and call the tool or give your last answer.", mostTokens))
 		case len(choice.Message.ToolCalls) > 0:
 			d.remember(answer)
 			if err := d.runAll(ctx, choice.Message.ToolCalls); err != nil {
 				return err
 			}
-		case reason == "length":
-			d.tell(fmt.Sprintf("[range] Your answer was cut off after %d tokens, so it does not count. Think less, and call the tool or give your last answer.", mostTokens))
 		case strings.TrimSpace(said) == "":
 			d.tell("[range] Your answer was empty. Call the tool, or give your last answer.")
 		case reason != "stop":
