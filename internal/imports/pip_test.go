@@ -82,6 +82,7 @@ func TestInOrder(t *testing.T) {
 		// b needs a only for its own tests, so this is no circle
 		"extra that nobody asks for": {[]install{item("x", "b", "a"), item("b", `a; extra == "test"`), item("a", "b")}, "b a x"},
 		"extra that is needed":       {[]install{item("x", "b[Fast,z]"), item("b", `a; extra == "fast"`), item("a")}, "a b x"},
+		"one of two extras":          {[]install{item("x", "b[fast]"), item("b", `a; extra == "slow" or extra == "fast"`), item("a")}, "a b x"},
 		"circle":                     {[]install{item("x", "a"), item("a", "b"), item("b", "a", "x")}, "b a x"},
 		"broken text":                {[]install{item("x", "", "[", "; extra =="), item("a")}, "a x"},
 	} {

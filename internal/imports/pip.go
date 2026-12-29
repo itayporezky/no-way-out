@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -251,8 +252,10 @@ func inOrder(last string, installs []install) []string {
 		}
 		seen[name] = true
 		for _, line := range requires {
-			part, extra := requirement.FindStringSubmatch(line), forExtra.FindStringSubmatch(line)
-			if part != nil && (extra == nil || extras[name+" "+normalise(extra[1])]) {
+			// It can name several extras, and one of them is enough
+			part, only := requirement.FindStringSubmatch(line), forExtra.FindAllStringSubmatch(line, -1)
+			asked := func(extra []string) bool { return extras[name+" "+normalise(extra[1])] }
+			if part != nil && (only == nil || slices.ContainsFunc(only, asked)) {
 				visit(normalise(part[1]))
 			}
 		}
