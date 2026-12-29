@@ -130,19 +130,26 @@ func deleteLab(ctx context.Context, labID string) error {
 	if err != nil {
 		return err
 	}
-	current, err := lock.Read(ctx, s.s3, s.buckets.Data)
+	taken, err := lock.List(ctx, s.s3, s.buckets.Data)
 	if err != nil {
 		return err
 	}
 	if labID == "" {
-		if current == nil {
+		switch len(taken) {
+		case 0:
 			return noActiveLab(ctx, s)
+		case 1:
+			labID = taken[0].LabID
+		default:
+			showSlots(taken)
+			return badInput("there are %d labs. Name the one to delete: 'range delete LAB_ID'", len(taken))
 		}
-		labID = current.LabID
 	}
 	lab := lifecycle.Lab{ID: labID}
-	if current != nil && current.LabID == labID {
-		lab.ExpiresAt = current.ExpiresAt
+	for _, holder := range taken {
+		if holder.LabID == labID {
+			lab.ExpiresAt, lab.Slot = holder.ExpiresAt, holder.Slot
+		}
 	}
 	tofu, err := lifecycle.OpenTofu(s.repo, s.buckets.State, labID)
 	if err != nil {
@@ -151,7 +158,7 @@ func deleteLab(ctx context.Context, labID string) error {
 	return lifecycle.Runner{Steps: steps{s, tofu}, Log: log}.Delete(ctx, lab, tofu.Built())
 }
 
-// noActiveLab fails if something of a lab exists without a lock. Else 'range delete'
+// noActiveLab fails if something of a lab exists without a slot. Else 'range delete'
 // would look like a success while machines still run.
 func noActiveLab(ctx context.Context, s *session) error {
 	ours, err := sweep.ListProject(ctx, s.ec2)
@@ -164,7 +171,7 @@ func noActiveLab(ctx context.Context, s *session) error {
 		return nil
 	}
 	show(left)
-	return errors.New("no lab has the lock, but these things of a lab exist. Name the lab: 'range delete LAB_ID'")
+	return errors.New("no lab has a slot, but these things of a lab exist. Name the lab: 'range delete LAB_ID'")
 }
 
 func status(ctx context.Context) error {
@@ -172,18 +179,11 @@ func status(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	current, err := lock.Read(ctx, s.s3, s.buckets.Data)
+	taken, err := lock.List(ctx, s.s3, s.buckets.Data)
 	if err != nil {
 		return err
 	}
-	switch {
-	case current == nil:
-		fmt.Println("no active lab")
-	case time.Now().Before(current.ExpiresAt):
-		fmt.Printf("lab %s, %s left\n", current.LabID, time.Until(current.ExpiresAt).Round(time.Second))
-	default:
-		fmt.Printf("lab %s, expired %s ago\n", current.LabID, time.Since(current.ExpiresAt).Round(time.Second))
-	}
+	showSlots(taken)
 	ours, err := sweep.ListProject(ctx, s.ec2)
 	if err != nil {
 		return err
@@ -192,12 +192,26 @@ func status(ctx context.Context) error {
 	return nil
 }
 
+// showSlots prints one line for each lab, or says that there is none.
+func showSlots(taken []lock.Lock) {
+	if len(taken) == 0 {
+		fmt.Println("no active lab")
+	}
+	for _, lab := range taken {
+		left := time.Until(lab.ExpiresAt).Round(time.Second).String() + " left"
+		if ago := time.Since(lab.ExpiresAt); ago > 0 {
+			left = "expired " + ago.Round(time.Second).String() + " ago"
+		}
+		fmt.Printf("slot %d  lab %s  %s\n", lab.Slot, lab.LabID, left)
+	}
+}
+
 func runAudit(ctx context.Context, save bool) error {
 	s, err := openSession(ctx, false)
 	if err != nil {
 		return err
 	}
-	current, err := lock.Read(ctx, s.s3, s.buckets.Data)
+	taken, err := lock.List(ctx, s.s3, s.buckets.Data)
 	if err != nil {
 		return err
 	}
@@ -212,7 +226,7 @@ func runAudit(ctx context.Context, save bool) error {
 
 	if save {
 		// Otherwise a leftover would count as normal from now on
-		if current != nil || len(audit.Unexpected(ours, nil, nil, "")) > 0 {
+		if len(taken) > 0 || len(audit.Unexpected(ours, nil, nil, nil)) > 0 {
 			return errors.New("a lab or a leftover exists. See 'range status', and delete it first")
 		}
 		if err := audit.SaveBaseline(ctx, s.s3, s.buckets.Data, others); err != nil {
@@ -227,18 +241,17 @@ func runAudit(ctx context.Context, save bool) error {
 	if err != nil {
 		return err
 	}
-	activeLab, late := "", 0
-	if current != nil {
-		if time.Now().Before(current.ExpiresAt) {
-			activeLab = current.LabID
+	var activeLabs []string
+	for _, holder := range taken {
+		if time.Now().Before(holder.ExpiresAt) {
+			activeLabs = append(activeLabs, holder.LabID)
 		} else {
-			late = 1
-			fmt.Printf("unexpected: lab %s still holds the lock, but expired at %s\n", current.LabID, clock(current.ExpiresAt))
+			fmt.Printf("unexpected: lab %s still has slot %d, but expired at %s\n", holder.LabID, holder.Slot, clock(holder.ExpiresAt))
 		}
 	}
-	unexpected := audit.Unexpected(ours, others, baseline, activeLab)
+	unexpected := audit.Unexpected(ours, others, baseline, activeLabs)
 	show(unexpected)
-	if n := len(unexpected) + late; n > 0 {
+	if n := len(unexpected) + len(taken) - len(activeLabs); n > 0 {
 		return fmt.Errorf("%d unexpected", n)
 	}
 	fmt.Println("nothing unexpected in EC2 in", region)

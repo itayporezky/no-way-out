@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"sync"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -13,12 +14,17 @@ import (
 	"github.com/aws/smithy-go"
 )
 
-// S3 holds files by key and follows the conditions on writes and deletes.
+// S3 holds files by key and follows the conditions on writes and deletes. Many labs may
+// use it at the same time: each call is one step, as in the real one.
 type S3 struct {
+	mu    sync.Mutex
 	Files map[string]string
 	Fail  map[string]error // by call name, such as "GetObject"
 	// AfterGet runs once after the next read, to act as somebody else in between
 	AfterGet func()
+	// DeletedMeanwhile makes the next write fail with this code, and then the file is gone:
+	// somebody else deleted it at that moment
+	DeletedMeanwhile string
 }
 
 func code(name string) error { return &smithy.GenericAPIError{Code: name, Message: "fake"} }
@@ -27,13 +33,16 @@ func code(name string) error { return &smithy.GenericAPIError{Code: name, Messag
 func etag(content string) *string { return aws.String(fmt.Sprintf("%q", content)) }
 
 func (f *S3) GetObject(_ context.Context, in *s3.GetObjectInput, _ ...func(*s3.Options)) (*s3.GetObjectOutput, error) {
-	if err := f.Fail["GetObject"]; err != nil {
+	f.mu.Lock()
+	content, ok := f.Files[*in.Key]
+	then, err := f.AfterGet, f.Fail["GetObject"]
+	f.AfterGet = nil
+	f.mu.Unlock()
+	if err != nil {
 		return nil, err
 	}
-	content, ok := f.Files[*in.Key]
-	if then := f.AfterGet; then != nil {
-		f.AfterGet = nil
-		then()
+	if then != nil {
+		then() // may call us again
 	}
 	if !ok {
 		return nil, &types.NoSuchKey{}
@@ -42,8 +51,15 @@ func (f *S3) GetObject(_ context.Context, in *s3.GetObjectInput, _ ...func(*s3.O
 }
 
 func (f *S3) PutObject(_ context.Context, in *s3.PutObjectInput, _ ...func(*s3.Options)) (*s3.PutObjectOutput, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if err := f.Fail["PutObject"]; err != nil {
 		return nil, err
+	}
+	if refused := f.DeletedMeanwhile; refused != "" {
+		f.DeletedMeanwhile = ""
+		delete(f.Files, *in.Key)
+		return nil, code(refused)
 	}
 	if _, exists := f.Files[*in.Key]; exists && aws.ToString(in.IfNoneMatch) == "*" {
 		return nil, code("PreconditionFailed")
@@ -60,6 +76,8 @@ func (f *S3) PutObject(_ context.Context, in *s3.PutObjectInput, _ ...func(*s3.O
 }
 
 func (f *S3) DeleteObject(_ context.Context, in *s3.DeleteObjectInput, _ ...func(*s3.Options)) (*s3.DeleteObjectOutput, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if err := f.Fail["DeleteObject"]; err != nil {
 		return nil, err
 	}

@@ -50,7 +50,7 @@ func TestTofuGetsOneInterruptAtTheLimit(t *testing.T) {
 		while [ "$SECONDS" -lt 3 ]; do sleep 0.1; done
 		echo "saved the state"`)
 	tofu := open(t, root)
-	err := tofu.Apply(time.Second)
+	err := tofu.Apply(time.Second, 3)
 	if err == nil {
 		t.Fatal("running out of time must be an error")
 	}
@@ -69,7 +69,7 @@ func TestTofuGetsOneInterruptAtTheLimit(t *testing.T) {
 
 func TestTofuWithoutTimeDoesNotStart(t *testing.T) {
 	tofu := open(t, fakeRepo(t, `echo started`))
-	if err := tofu.Apply(0); err == nil {
+	if err := tofu.Apply(0, 3); err == nil {
 		t.Error("no error: 'timeout 0' would run without a limit")
 	}
 }
@@ -80,7 +80,7 @@ func TestTofuIgnoresSettingsFromTheShell(t *testing.T) {
 	t.Setenv("TF_CLI_ARGS_apply", "-var=leak=dns-on")
 	t.Setenv("AWS_SESSION_TOKEN", "needed")
 	tofu := open(t, fakeRepo(t, `env`))
-	if err := tofu.Apply(time.Minute); err != nil {
+	if err := tofu.Apply(time.Minute, 3); err != nil {
 		t.Fatal(err)
 	}
 	data, _ := os.ReadFile(filepath.Join(tofu.Dir, "tofu.log"))
@@ -93,12 +93,28 @@ func TestTofuIgnoresSettingsFromTheShell(t *testing.T) {
 	}
 }
 
+// The slot decides the addresses. A destroy has to name one too, or OpenTofu asks for it.
+func TestTofuSlot(t *testing.T) {
+	tofu := open(t, fakeRepo(t, `echo "$*"`))
+	if err := tofu.Apply(time.Minute, 7); err != nil {
+		t.Fatal(err)
+	}
+	if err := tofu.Destroy(Lab{ID: "a"}, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(filepath.Join(tofu.Dir, "tofu.log"))
+	apply, destroy, _ := strings.Cut(string(data), "\n")
+	if !strings.Contains(apply, "-var=slot=7") || tofu.Slot != 7 || !strings.Contains(destroy, "-var=slot=1") {
+		t.Errorf("slot %d, OpenTofu got:\n%s", tofu.Slot, data)
+	}
+}
+
 // 'range test -leak' must reach OpenTofu, and nothing else may.
 func TestTofuLeak(t *testing.T) {
 	for leak, want := range map[string]bool{"": false, "dns-on": true} {
 		tofu := open(t, fakeRepo(t, `echo "$*"`))
 		tofu.Leak = leak
-		if err := tofu.Apply(time.Minute); err != nil {
+		if err := tofu.Apply(time.Minute, 3); err != nil {
 			t.Fatal(err)
 		}
 		data, _ := os.ReadFile(filepath.Join(tofu.Dir, "tofu.log"))
@@ -111,7 +127,7 @@ func TestTofuLeak(t *testing.T) {
 func TestOnlyOneAtATime(t *testing.T) {
 	root := fakeRepo(t, `true`)
 	first := open(t, root)
-	if err := first.Apply(time.Minute); err != nil || !first.Built() {
+	if err := first.Apply(time.Minute, 3); err != nil || !first.Built() {
 		t.Errorf("apply: %v, built: %v", err, first.Built())
 	}
 	if _, err := OpenTofu(root, "bucket", "a"); !errors.Is(err, ErrBusy) {
@@ -125,7 +141,7 @@ func TestOnlyOneAtATimeInAllWorktrees(t *testing.T) {
 	if _, err := OpenTofu(t.TempDir(), "bucket", "a"); !errors.Is(err, ErrBusy) {
 		t.Errorf("error is %v, want busy", err)
 	}
-	if err := first.Apply(time.Minute); err != nil {
+	if err := first.Apply(time.Minute, 3); err != nil {
 		t.Error(err)
 	}
 }
@@ -134,7 +150,7 @@ func TestOnlyOneAtATimeInAllWorktrees(t *testing.T) {
 // keeps 'range delete' away.
 func TestTofuOutlivesUs(t *testing.T) {
 	if root := os.Getenv("TEST_AS_RANGE"); root != "" {
-		_ = open(t, root).Apply(3 * time.Second)
+		_ = open(t, root).Apply(3*time.Second, 3)
 		return
 	}
 	root := fakeRepo(t, `

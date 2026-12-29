@@ -29,29 +29,37 @@ func TestUnexpected(t *testing.T) {
 	forgotten := listener
 	forgotten.RunningSince = time.Now().Add(-13 * time.Hour)
 	nat := sweep.Resource{Type: "natgateway", ID: "nat-listener", Layer: "listener"}
+	hub := sweep.Resource{Type: "vpc", ID: "vpc-hub", Layer: "hub"}
+	labRoute := sweep.Resource{Type: "route", ID: "rtb-hub 10.20.1.0/24", LabID: "a", Layer: "lab"}
+	deadRoute := sweep.Resource{Type: "route", ID: "rtb-hub 10.20.2.0/24", Layer: "hub"}
+	gateway := sweep.Resource{Type: "internet-gateway", ID: "igw-hub", Layer: "hub"}
 	noLabID := sweep.Resource{Type: "subnet", ID: "subnet-1", Layer: "lab"}
 
 	tests := []struct {
 		name         string
 		ours, others []sweep.Resource
-		activeLab    string
+		activeLabs   []string
 		want         []sweep.Resource
 	}{
-		{"older things and base images are normal", []sweep.Resource{image, snapshot}, []sweep.Resource{old}, "", nil},
-		{"an untagged leftover", nil, []sweep.Resource{old, untagged}, "", []sweep.Resource{untagged}},
-		{"the active lab is normal", []sweep.Resource{labVPC}, nil, "a", nil},
-		{"the same lab after its time", []sweep.Resource{labVPC}, nil, "", []sweep.Resource{labVPC}},
-		{"an older lab next to the active one", []sweep.Resource{labVPC}, nil, "b", []sweep.Resource{labVPC}},
-		{"a lab thing without a lab ID, and no lab", []sweep.Resource{noLabID}, nil, "", []sweep.Resource{noLabID}},
-		{"our tags without a layer", []sweep.Resource{labVPC, noLayer}, nil, "a", []sweep.Resource{noLayer}},
-		{"the listener", []sweep.Resource{listener, address}, nil, "", nil},
-		{"a listener that was left on", []sweep.Resource{forgotten, address}, nil, "a", []sweep.Resource{forgotten}},
-		{"a NAT gateway in the listener's network", []sweep.Resource{listener, nat}, nil, "", []sweep.Resource{nat}},
-		{"a forgotten image build", []sweep.Resource{image, builder}, nil, "a", []sweep.Resource{builder}},
+		{"older things and base images are normal", []sweep.Resource{image, snapshot}, []sweep.Resource{old}, nil, nil},
+		{"an untagged leftover", nil, []sweep.Resource{old, untagged}, nil, []sweep.Resource{untagged}},
+		{"the active lab is normal", []sweep.Resource{labVPC}, nil, []string{"a"}, nil},
+		{"the same lab after its time", []sweep.Resource{labVPC}, nil, nil, []sweep.Resource{labVPC}},
+		{"an older lab next to the active one", []sweep.Resource{labVPC}, nil, []string{"b"}, []sweep.Resource{labVPC}},
+		{"several active labs", []sweep.Resource{labVPC, labRoute, hub}, nil, []string{"b", "a"}, nil},
+		{"the hub without a lab", []sweep.Resource{hub}, nil, nil, nil},
+		{"a route of a lab that is gone", []sweep.Resource{hub, labRoute, deadRoute}, nil, []string{"b"}, []sweep.Resource{labRoute, deadRoute}},
+		{"a gateway in the hub", []sweep.Resource{hub, gateway}, nil, []string{"a"}, []sweep.Resource{gateway}},
+		{"a lab thing without a lab ID, and no lab", []sweep.Resource{noLabID}, nil, nil, []sweep.Resource{noLabID}},
+		{"our tags without a layer", []sweep.Resource{labVPC, noLayer}, nil, []string{"a"}, []sweep.Resource{noLayer}},
+		{"the listener", []sweep.Resource{listener, address}, nil, nil, nil},
+		{"a listener that was left on", []sweep.Resource{forgotten, address}, nil, []string{"a"}, []sweep.Resource{forgotten}},
+		{"a NAT gateway in the listener's network", []sweep.Resource{listener, nat}, nil, nil, []sweep.Resource{nat}},
+		{"a forgotten image build", []sweep.Resource{image, builder}, nil, []string{"a"}, []sweep.Resource{builder}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got := Unexpected(test.ours, test.others, []sweep.Resource{old}, test.activeLab)
+			got := Unexpected(test.ours, test.others, []sweep.Resource{old}, test.activeLabs)
 			if !slices.Equal(got, test.want) {
 				t.Errorf("got %v, want %v", got, test.want)
 			}

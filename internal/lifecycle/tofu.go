@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -22,6 +23,7 @@ type Tofu struct {
 	StateBucket string
 	LabID       string
 	Leak        string // the hole that Apply makes on purpose, "" for none
+	Slot        int    // set by Apply
 
 	busy      *os.File
 	providers string
@@ -92,9 +94,11 @@ func (t *Tofu) Init(limit time.Duration) error {
 // StateKey is where a lab's state file is in the state bucket.
 func StateKey(labID string) string { return "lab/" + labID + "/terraform.tfstate" }
 
-// Apply builds the lab, and remembers if that went well.
-func (t *Tofu) Apply(limit time.Duration) error {
-	args := []string{"apply", "-auto-approve", "-input=false", "-no-color", "-var-file=" + t.settings()}
+// Apply builds the lab in this slot, and remembers if that went well.
+func (t *Tofu) Apply(limit time.Duration, slot int) error {
+	t.Slot = slot
+	args := []string{"apply", "-auto-approve", "-input=false", "-no-color", "-var-file=" + t.settings(),
+		"-var=slot=" + strconv.Itoa(slot)}
 	if t.Leak != "" {
 		args = append(args, "-var=leak="+t.Leak)
 	}
@@ -114,12 +118,13 @@ func (t *Tofu) Built() bool {
 }
 
 // Destroy deletes what the state file lists. It needs none of the lab's other
-// settings, so it also works on a computer that did not build the lab.
+// settings, so it also works on a computer that did not build the lab. The variables
+// need a value, but a destroy does not look at it, so any slot will do.
 func (t *Tofu) Destroy(lab Lab, limit time.Duration) error {
 	// -lock=false: a killed apply leaves its state lock behind forever. Nothing on
 	// this computer can still use the state, because we hold the busy file.
 	return t.run(limit, "destroy", "-auto-approve", "-input=false", "-no-color", "-lock=false",
-		"-var=lab_id="+lab.ID, "-var=expires_at="+lab.ExpiresAt.UTC().Format(time.RFC3339))
+		"-var=lab_id="+lab.ID, "-var=expires_at="+lab.ExpiresAt.UTC().Format(time.RFC3339), "-var=slot=1")
 }
 
 // Output returns one output of terraform/lab that is a plain text.
@@ -147,7 +152,8 @@ func (t *Tofu) command(limit time.Duration, args ...string) *exec.Cmd {
 	cmd.Env = append(cleanEnv(os.Environ()),
 		// One folder per lab, because OpenTofu remembers in it which state file to use
 		"TF_DATA_DIR="+filepath.Join(t.Dir, "terraform"),
-		// Shared by all labs, so the provider is downloaded once
+		// Shared by all labs, so the provider is downloaded once. OpenTofu locks it, so
+		// many can start together: https://opentofu.org/docs/cli/config/config-file/
 		"TF_PLUGIN_CACHE_DIR="+t.providers)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.ExtraFiles = []*os.File{t.busy} // keeps the lab taken, see OpenTofu

@@ -17,6 +17,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/sfn"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
+
+	"github.com/itayporezky/no-way-out/internal/sweep"
 )
 
 const region = "us-east-1"
@@ -48,7 +50,7 @@ func openSession(ctx context.Context, changes bool) (*session, error) {
 	if err := s.exportKeys(); err != nil {
 		return nil, err
 	}
-	cfg, err := config.LoadDefaultConfig(ctx)
+	cfg, err := config.LoadDefaultConfig(ctx, config.WithRetryer(sweep.Patient))
 	if err != nil {
 		return nil, err
 	}

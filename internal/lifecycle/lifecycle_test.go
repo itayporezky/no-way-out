@@ -13,11 +13,12 @@ import (
 	"github.com/itayporezky/no-way-out/internal/sweep"
 )
 
-// world is a small AWS: what exists after each step, and what goes wrong.
+// world is a small AWS with a single slot, number 4: what exists after each step, and what
+// goes wrong. many_test.go has one with all slots.
 type world struct {
 	t      *testing.T
 	timer  bool
-	lock   string // the lab that holds it
+	lock   string // the lab that has the slot
 	exists bool   // anything a lab costs money for
 
 	calls    []string
@@ -57,15 +58,22 @@ func (w *world) StopTimer(context.Context, string) error {
 	return nil
 }
 
-func (w *world) TakeLock(_ context.Context, lab Lab) error {
+func (w *world) TakeLock(_ context.Context, lab Lab) (int, error) {
 	if err := w.step("take lock"); err != nil {
-		return err
+		return 0, err
 	}
 	if w.lock != "" {
-		return errors.New("taken")
+		return 0, errors.New("taken")
 	}
 	w.lock = lab.ID
-	return nil
+	return 4, nil
+}
+
+func (w *world) ClearSlot(_ context.Context, slot int) error {
+	if slot != 4 {
+		w.t.Errorf("cleared slot %d, but the lab has slot 4", slot)
+	}
+	return w.step("clear slot")
 }
 
 func (w *world) ReleaseLock(_ context.Context, labID string) error {
@@ -83,7 +91,10 @@ func (w *world) Init(time.Duration) error {
 	return w.step("init")
 }
 
-func (w *world) Apply(limit time.Duration) error {
+func (w *world) Apply(limit time.Duration, slot int) error {
+	if slot != 4 {
+		w.t.Errorf("built in slot %d, but the lab has slot 4", slot)
+	}
 	if limit < minApply {
 		w.t.Errorf("apply was started with only %s", limit)
 	}
@@ -147,9 +158,9 @@ func TestCreateOrder(t *testing.T) {
 		if err := w.runner().Create(t.Context(), lab); err != nil {
 			t.Fatal(err)
 		}
-		wantCalls(t, w, "start timer", "take lock", "init", "apply")
+		wantCalls(t, w, "start timer", "take lock", "clear slot", "init", "apply")
 		if !w.timer || !w.exists || w.lock != "a" {
-			t.Errorf("want a running lab with a timer and a lock: %+v", w)
+			t.Errorf("want a running lab with a timer and a slot: %+v", w)
 		}
 	})
 }
@@ -161,12 +172,12 @@ func TestCreateFails(t *testing.T) {
 	}{
 		{[]string{"start timer"}, []string{"start timer"}},
 		{[]string{"take lock"}, []string{"start timer", "take lock", "release lock", "stop timer"}},
-		{[]string{"init"}, []string{"start timer", "take lock", "init", "release lock", "stop timer"}},
+		{[]string{"init"}, []string{"start timer", "take lock", "clear slot", "init", "release lock", "stop timer"}},
 		// A failed apply leaves a state file that may be incomplete, so the timer stays
-		{[]string{"apply"}, []string{"start timer", "take lock", "init", "apply", "destroy", "sweep", "release lock"}},
-		{[]string{"apply", "destroy"}, []string{"start timer", "take lock", "init", "apply", "destroy", "sweep", "release lock"}},
-		{[]string{"init", "release lock"}, []string{"start timer", "take lock", "init", "release lock"}},
-		{[]string{"init", "stop timer"}, []string{"start timer", "take lock", "init", "release lock", "stop timer"}},
+		{[]string{"apply"}, []string{"start timer", "take lock", "clear slot", "init", "apply", "destroy", "sweep", "release lock"}},
+		{[]string{"apply", "destroy"}, []string{"start timer", "take lock", "clear slot", "init", "apply", "destroy", "sweep", "release lock"}},
+		{[]string{"init", "release lock"}, []string{"start timer", "take lock", "clear slot", "init", "release lock"}},
+		{[]string{"init", "stop timer"}, []string{"start timer", "take lock", "clear slot", "init", "release lock", "stop timer"}},
 	}
 	for _, test := range tests {
 		inBubble(t, strings.Join(test.fails, " and "), func(t *testing.T, lab Lab) {
@@ -192,6 +203,38 @@ func TestCreateFails(t *testing.T) {
 		}
 		if !w.timer || w.lock != "a" {
 			t.Errorf("the timer and the lock must stay: %+v", w)
+		}
+	})
+}
+
+// A dead lab's route in the hub can look alive for some seconds more.
+func TestClearSlot(t *testing.T) {
+	inBubble(t, "works after a moment", func(t *testing.T, lab Lab) {
+		w := &world{t: t, fail: map[string]error{"clear slot": errBroken}}
+		tries := 0
+		w.before = func(step string) {
+			if step == "clear slot" {
+				if tries++; tries == 3 {
+					w.fail = nil
+				}
+			}
+		}
+		if err := w.runner().Create(t.Context(), lab); err != nil {
+			t.Fatal(err)
+		}
+		wantCalls(t, w, "start timer", "take lock", "clear slot", "clear slot", "clear slot", "init", "apply")
+	})
+	inBubble(t, "never works, so nothing is built", func(t *testing.T, lab Lab) {
+		w := &world{t: t, fail: map[string]error{"clear slot": errBroken}}
+		started := time.Now()
+		if err := w.runner().Create(t.Context(), lab); !errors.Is(err, errBroken) {
+			t.Errorf("error is %v", err)
+		}
+		if slices.Contains(w.calls, "init") || w.lock != "" || w.timer {
+			t.Errorf("something was built, or a slot or a timer is left: %v", w.calls)
+		}
+		if took := time.Since(started); took > 2*clearFor {
+			t.Errorf("gave up after %s", took)
 		}
 	})
 }
@@ -223,7 +266,7 @@ func TestLockIsTaken(t *testing.T) {
 
 // Ctrl-C during any step: that step ends, and then everything is deleted.
 func TestCtrlC(t *testing.T) {
-	for _, during := range []string{"start timer", "take lock", "init", "apply"} {
+	for _, during := range []string{"start timer", "take lock", "clear slot", "init", "apply"} {
 		inBubble(t, during, func(t *testing.T, lab Lab) {
 			ctx, stop := context.WithCancel(t.Context())
 			w := &world{t: t}
@@ -250,7 +293,7 @@ func TestKilledAnywhere(t *testing.T) {
 		"the destroy fails": {"destroy": errBroken},
 	}
 	for name, fail := range scenarios {
-		for dieAt := 1; dieAt <= 9; dieAt++ {
+		for dieAt := 1; dieAt <= 10; dieAt++ {
 			inBubble(t, fmt.Sprintf("%s, killed at step %d", name, dieAt), func(t *testing.T, lab Lab) {
 				w := &world{t: t, fail: fail, dieAt: dieAt, sweeps: 2}
 				func() {
@@ -279,12 +322,12 @@ func TestTooLittleTime(t *testing.T) {
 		wantCalls(t, w)
 	})
 	inBubble(t, "after a slow init", func(t *testing.T, lab Lab) {
-		lab.ExpiresAt = time.Now().Add(12 * time.Minute)
+		lab.ExpiresAt = time.Now().Add(9 * time.Minute)
 		w := &world{t: t, initTime: 2 * time.Minute}
 		if err := w.runner().Create(t.Context(), lab); err == nil {
 			t.Error("no error")
 		}
-		wantCalls(t, w, "start timer", "take lock", "init", "release lock", "stop timer")
+		wantCalls(t, w, "start timer", "take lock", "clear slot", "init", "release lock", "stop timer")
 	})
 }
 
@@ -302,7 +345,7 @@ func TestLaptopSleepsDuringApply(t *testing.T) {
 		if err := w.runner().Create(t.Context(), lab); err == nil {
 			t.Error("no error")
 		}
-		wantCalls(t, w, "start timer", "take lock", "init", "apply", "sweep", "sweep", "release lock")
+		wantCalls(t, w, "start timer", "take lock", "clear slot", "init", "apply", "sweep", "sweep", "release lock")
 		w.checkSafe()
 	})
 }

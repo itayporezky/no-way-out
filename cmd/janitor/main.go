@@ -4,7 +4,7 @@
 // Its input names one job:
 //
 //	{"mode": "sweep", "lab_id": "..."}    one pass of deleting a lab
-//	{"mode": "release", "lab_id": "..."}  let the next lab start
+//	{"mode": "release", "lab_id": "..."}  free the lab's slot for the next one
 //	{"mode": "audit"}                     look for leftovers, delete nothing
 package main
 
@@ -36,6 +36,10 @@ import (
 // minutes to delete it, and that is no reason to alert.
 const grace = 15 * time.Minute
 
+// lookFor ends a check that AWS keeps waiting. The Lambda itself ends after 180 seconds
+// (terraform/control/janitor.tf), and then nobody would send the email.
+const lookFor = 150 * time.Second
+
 type job struct {
 	Mode  string `json:"mode"`
 	LabID string `json:"lab_id"`
@@ -54,7 +58,7 @@ type janitor struct {
 }
 
 func main() {
-	cfg, err := config.LoadDefaultConfig(context.Background())
+	cfg, err := config.LoadDefaultConfig(context.Background(), config.WithRetryer(sweep.Patient))
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -76,7 +80,7 @@ func (j janitor) run(ctx context.Context, in job) (any, error) {
 		return j.sweep(ctx, in.LabID)
 	case "release":
 		released, err := lock.Release(ctx, j.s3, j.bucket, in.LabID)
-		log.Printf("lab %s: lock released: %t, error: %v", in.LabID, released, err)
+		log.Printf("lab %s: slot freed: %t, error: %v", in.LabID, released, err)
 		return map[string]bool{"released": released}, err
 	case "audit":
 		return j.audit(ctx)
@@ -102,7 +106,9 @@ func (j janitor) sweep(ctx context.Context, labID string) (any, error) {
 
 // audit sends an alert about anything that should not be there.
 func (j janitor) audit(ctx context.Context) (any, error) {
-	findings, err := j.lookTwice(ctx)
+	limited, cancel := context.WithTimeout(ctx, lookFor)
+	defer cancel()
+	findings, err := j.lookTwice(limited)
 	if err != nil {
 		// Silence would look like "all is well"
 		findings = append(findings, "The check could not finish: "+err.Error())
@@ -144,14 +150,18 @@ func (j janitor) lookTwice(ctx context.Context) ([]string, error) {
 func (j janitor) look(ctx context.Context) ([]string, error) {
 	var findings []string
 
-	active, err := lock.Read(ctx, j.s3, j.bucket)
+	taken, err := lock.List(ctx, j.s3, j.bucket)
 	if err != nil {
 		return nil, err
 	}
-	if active != nil && j.now().After(active.ExpiresAt.Add(grace)) {
-		findings = append(findings, fmt.Sprintf("The lock still names lab %s, which expired at %s. No new lab can start.",
-			active.LabID, active.ExpiresAt.Format(time.RFC3339)))
-		active = nil
+	active := map[string]bool{}
+	for _, holder := range taken {
+		if j.now().After(holder.ExpiresAt.Add(grace)) {
+			findings = append(findings, fmt.Sprintf("Lab %s still has slot %d, but expired at %s. No new lab can use this slot.",
+				holder.LabID, holder.Slot, holder.ExpiresAt.Format(time.RFC3339)))
+		} else {
+			active[holder.LabID] = true
+		}
 	}
 
 	ours, err := sweep.ListProject(ctx, j.ec2)
@@ -160,9 +170,14 @@ func (j janitor) look(ctx context.Context) ([]string, error) {
 	}
 	for _, r := range ours {
 		switch {
-		case r.Layer == "lab" && active != nil && r.LabID == active.LabID:
+		case r.Layer == "lab" && active[r.LabID]:
 		case r.Layer == "lab":
 			findings = append(findings, fmt.Sprintf("%s belongs to lab %q, which should be gone.", r, r.LabID))
+		case r.ExpectedHub(): // always stays
+		case r.Type == "route":
+			findings = append(findings, fmt.Sprintf("%s is in the hub, but belongs to no lab. It can block the next lab with these addresses.", r))
+		case r.Layer == "hub":
+			findings = append(findings, fmt.Sprintf("%s is in the hub, but the hub has no such thing.", r))
 		case r.Layer == "image" && (r.Type == "image" || r.Type == "snapshot"): // these stay between labs
 		case r.Layer == "image":
 			findings = append(findings, fmt.Sprintf("%s belongs to an image build. That is fine only if one is running now.", r))

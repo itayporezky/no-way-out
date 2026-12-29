@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -20,16 +21,17 @@ import (
 	"github.com/itayporezky/no-way-out/internal/sweep"
 )
 
-// Unexpected returns what neither the baseline nor the active lab explains. ours
+// Unexpected returns what neither the baseline nor an active lab explains. ours
 // carries our tags or is in one of our networks, others is everything else.
-// activeLab is empty if no lab should exist now.
-func Unexpected(ours, others, baseline []sweep.Resource, activeLab string) []sweep.Resource {
+// activeLabs are the ones that have a slot and may exist now.
+func Unexpected(ours, others, baseline []sweep.Resource, activeLabs []string) []sweep.Resource {
 	var unexpected []sweep.Resource
 	for _, resource := range ours {
 		// Without the layer tag, the timer would not delete it
-		inActiveLab := activeLab != "" && resource.LabID == activeLab && resource.Layer == "lab"
-		// The listener stays between labs, but its machine should mostly be off
-		if !inActiveLab && !baseImage(resource) && !resource.ExpectedListener() {
+		inActiveLab := resource.Layer == "lab" && slices.Contains(activeLabs, resource.LabID)
+		// The hub and the listener stay between labs, but the listener's machine should
+		// mostly be off
+		if !inActiveLab && !baseImage(resource) && !resource.ExpectedHub() && !resource.ExpectedListener() {
 			unexpected = append(unexpected, resource)
 		}
 	}

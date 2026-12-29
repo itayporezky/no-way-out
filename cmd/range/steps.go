@@ -82,13 +82,17 @@ func (s steps) StopTimer(ctx context.Context, labID string) error {
 	return err
 }
 
-func (s steps) TakeLock(ctx context.Context, lab lifecycle.Lab) error {
+func (s steps) TakeLock(ctx context.Context, lab lifecycle.Lab) (int, error) {
 	return lock.Take(ctx, s.s3, s.buckets.Data, lab.ID, lab.ExpiresAt)
 }
 
 func (s steps) ReleaseLock(ctx context.Context, labID string) error {
 	_, err := lock.Release(ctx, s.s3, s.buckets.Data, labID)
 	return err
+}
+
+func (s steps) ClearSlot(ctx context.Context, slot int) error {
+	return sweep.ClearRoute(ctx, s.ec2, lock.Addresses(slot))
 }
 
 func (s steps) Destroy(ctx context.Context, lab lifecycle.Lab) error {

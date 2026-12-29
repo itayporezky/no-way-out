@@ -18,7 +18,9 @@ import (
 const (
 	maxTofu    = 20 * time.Minute // longest single OpenTofu run
 	quietEnd   = 5 * time.Minute  // before the lab expires, nothing builds any more
-	minApply   = 6 * time.Minute  // the tunnel endpoint alone can take this long
+	minApply   = 3 * time.Minute  // a build needs about one, and longer if many run at once
+	clearFor   = time.Minute      // until AWS surely shows that the last lab's route is dead
+	clearPause = 5 * time.Second
 	sweepFor   = 10 * time.Minute
 	sweepPause = 15 * time.Second
 	stragglers = time.Minute // until AWS surely lists what was created last
@@ -28,18 +30,23 @@ const (
 type Lab struct {
 	ID        string
 	ExpiresAt time.Time
+	Slot      int // decides its addresses, see package lock. 0 until it is taken
 }
 
 // Steps are the single actions, against real AWS or a fake in tests.
 type Steps interface {
 	StartTimer(ctx context.Context, lab Lab) error
 	StopTimer(ctx context.Context, labID string) error
-	TakeLock(ctx context.Context, lab Lab) error
-	// ReleaseLock succeeds if this lab does not hold the lock afterwards. It must
-	// leave another lab's lock alone.
+	// TakeLock gets a slot, or fails if other labs have them all.
+	TakeLock(ctx context.Context, lab Lab) (slot int, err error)
+	// ReleaseLock succeeds if this lab has no slot afterwards. It must leave the slots of
+	// other labs alone.
 	ReleaseLock(ctx context.Context, labID string) error
+	// ClearSlot removes what a dead lab left in the hub for this slot. It fails if the
+	// addresses are still in use.
+	ClearSlot(ctx context.Context, slot int) error
 	Init(limit time.Duration) error
-	Apply(limit time.Duration) error
+	Apply(limit time.Duration, slot int) error
 	// Destroy runs 'tofu destroy' within TofuLimit. It fails if there is no state
 	// file, because then it deleted nothing.
 	Destroy(ctx context.Context, lab Lab) error
@@ -83,8 +90,9 @@ func (r Runner) Create(ctx context.Context, lab Lab) error {
 	}
 	r.Log("timer started: AWS deletes this lab at %s, with or without us", clock(lab.ExpiresAt))
 
-	if err := r.lock(ctx, work, lab); err != nil {
-		// Even a failed call may have taken the lock, if only the answer got lost
+	var err error
+	if lab.Slot, err = r.lock(ctx, work, lab); err != nil {
+		// Even a failed call may have taken a slot, if only the answer got lost
 		return errors.Join(err, r.unlock(work, lab, true))
 	}
 
@@ -100,15 +108,29 @@ func (r Runner) Create(ctx context.Context, lab Lab) error {
 	return errors.Join(err, r.Delete(work, lab, errors.Is(err, context.Canceled)))
 }
 
-func (r Runner) lock(ctx, work context.Context, lab Lab) error {
+// lock takes a slot and makes sure that its addresses are free.
+func (r Runner) lock(ctx, work context.Context, lab Lab) (int, error) {
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("stopped before taking the lock: %w", err)
+		return 0, fmt.Errorf("stopped before taking a slot: %w", err)
 	}
-	if err := r.Steps.TakeLock(work, lab); err != nil {
-		return err
+	slot, err := r.Steps.TakeLock(work, lab)
+	if err != nil {
+		return 0, err
 	}
-	r.Log("lock taken")
-	return nil
+	r.Log("slot %d taken", slot)
+
+	// The lab before us may have gone a second ago, and AWS can be late to say so
+	deadline := time.Now().Add(clearFor)
+	for {
+		err := r.Steps.ClearSlot(work, slot)
+		if err == nil {
+			return slot, nil
+		}
+		if time.Now().After(deadline) || ctx.Err() != nil {
+			return 0, fmt.Errorf("slot %d is not free, so nothing was built: %w", slot, err)
+		}
+		time.Sleep(clearPause)
+	}
 }
 
 // build reports whether an apply was started, because only then can anything exist.
@@ -127,8 +149,8 @@ func (r Runner) build(ctx context.Context, lab Lab) (applied bool, err error) {
 		return false, err
 	}
 	limit := TofuLimit(lab)
-	r.Log("building the lab, this takes about 6 minutes and at most %s", limit.Round(time.Second))
-	if err := r.Steps.Apply(limit); err != nil {
+	r.Log("building the lab, for at most %s", limit.Round(time.Second))
+	if err := r.Steps.Apply(limit, lab.Slot); err != nil {
 		return true, fmt.Errorf("tofu apply: %w", err)
 	}
 	// The limit does not count while this computer sleeps. The timer may have come and
@@ -162,7 +184,7 @@ func (r Runner) Test(ctx context.Context, lab Lab, test func(context.Context) (k
 	return errors.Join(err, r.Delete(context.WithoutCancel(ctx), lab, true))
 }
 
-// Delete removes everything of a lab, then its lock, then its timer.
+// Delete removes everything of a lab, then frees its slot, then stops its timer.
 //
 // sure means that nothing can still be building this lab and its state file is
 // complete. In doubt the timer stays: it costs nothing and looks again at expiry.
@@ -190,7 +212,7 @@ func (r Runner) Delete(ctx context.Context, lab Lab, sure bool) error {
 		err = r.Repeat(pass)
 	}
 	if err != nil {
-		return fmt.Errorf("%w. The lock and the timer stay", err)
+		return fmt.Errorf("%w. Its slot stays taken and its timer goes on", err)
 	}
 	r.Log("nothing left of %s", lab.ID)
 	return r.unlock(ctx, lab, sure)
@@ -221,9 +243,9 @@ func (r Runner) Repeat(pass func() ([]sweep.Resource, error)) error {
 // unlock ends a lab of which nothing exists any more.
 func (r Runner) unlock(ctx context.Context, lab Lab, sure bool) error {
 	if err := r.Steps.ReleaseLock(ctx, lab.ID); err != nil {
-		return fmt.Errorf("release the lock, so the timer stays: %w", err)
+		return fmt.Errorf("free the slot, so the timer stays: %w", err)
 	}
-	r.Log("%s holds no lock any more", lab.ID)
+	r.Log("%s has no slot any more", lab.ID)
 	if !sure {
 		r.Log("the timer was not stopped. If it still waits, it looks once more when the lab expires")
 		return nil
