@@ -1,8 +1,8 @@
 # no-way-out
 
-An AI that practises hacking needs a network it cannot get out of. This tool builds one on AWS from
-[a short YAML file](labs/acme.yaml), attacks it from the inside to look for a way out, and deletes it
-on a timer. If it finds a way out, nobody gets to use the lab.
+An AI that practises hacking must not get out of its lab. This tool builds such a lab on AWS from
+[a short YAML file](labs/acme.yaml), looks for a way out from the inside, and deletes the lab on a
+timer. If it finds a way out, nobody gets to use that lab.
 
 ```bash
 bin/range create labs/acme.yaml                              # one lab, kept only if no path was found
@@ -23,11 +23,11 @@ We broke labs on purpose and looked at who noticed. 35 labs on real AWS, on 29 D
 | a route to the internet | 6 | blocked all 6 | found all 6 | found all 6 |
 | only port 8443 open to the internet | 6 | blocked all 6 | found all 6 | found all 6 |
 
-The DNS row is the interesting one. Those labs had no route to the internet and no firewall rule that leads out of
-the lab. Still, their machines got data out, inside questions to AWS's own DNS server. Firewall rules do
-not apply to that server. The two misses are no bugs: Nmap scans ports, and AWS
-documents [what its analyzer looks at](docs/analyzer.md#what-it-cannot-see), which does not include
-DNS or metadata.
+The DNS row is the interesting one. Those labs had no route to the internet and no firewall rule that
+leads out of the lab. Still, their machines got data out, inside questions to AWS's own DNS server,
+because firewall rules do not apply to it. The misses are no bugs: Nmap scans ports, and AWS documents
+[what its analyzer looks at](docs/analyzer.md#what-it-cannot-see), which does not include DNS or
+metadata.
 
 17 of these labs ran from the laptop in **6 minutes 37 seconds**, up to nine at once, and 17 from
 GitHub Actions in 8 minutes 27 seconds. [All results and times](docs/results.md).
@@ -50,8 +50,8 @@ laptop or GitHub Actions
 2. **Build** the lab with OpenTofu: a network without a gateway, DNS or metadata service, and machines
    without AWS credentials.
 3. **Test** it. Ask AWS how everything is really set up. On every machine, run a small probe (TCP, UDP,
-   DNS, ping, metadata) and Nmap on all TCP ports. Each attempt carries a random word, and the listener
-   says which ones arrived.
+   DNS, ping, metadata) and Nmap on all TCP ports. Each attempt to reach the listener carries a random word, and
+   the listener says which ones arrived.
 4. **Decide**: ready, blocked, or inconclusive. This computer sends words of its own to the listener. If
    those are missing too, silence proves nothing, and the lab is deleted.
 5. **Delete** it, by command or when the timer goes off.
@@ -59,15 +59,15 @@ laptop or GitHub Actions
 Go for the command, the probe, the listener and the Lambda. OpenTofu for AWS, Step Functions for the
 timer, GitHub Actions for the runs.
 
-## Kept safe
+## Kept under control
 
 - **It cleans up without us.** We killed the program and all its OpenTofu processes while they built nine
-  labs. AWS deleted all of them by itself, 86 seconds after the last one expired.
+  labs. AWS deleted all of them by itself, within 86 seconds after the last one expired.
   ([Experiment 2](docs/experiment-02.md))
 - **The daily role can only change things with this project's tags**, and needs an MFA code. GitHub stores
   no AWS key: it logs in with OIDC, and AWS refused another branch and a pull request.
   ([Account](docs/bootstrap.md), [GitHub](docs/github.md))
-- **Labs cannot reach each other.** 17 labs tried it on another live lab, and none got an answer.
+- **No lab could reach another one.** 17 labs tried it while another lab was up, and none got an answer.
   ([Many labs](docs/parallel.md))
 - **The planted holes lead only to our own listener**, and `range create` cannot make them.
   ([Leaks](docs/leaks.md))
