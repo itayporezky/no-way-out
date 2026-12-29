@@ -55,8 +55,8 @@ type Decision struct {
 	Time    time.Time `json:"time"`
 	Name    string    `json:"name"` // the package that was asked for
 	Result  Result    `json:"result"`
-	Reason  string    `json:"reason"` // short, and the AI may see it
-	Seconds int       `json:"seconds"`
+	Reason  string    `json:"reason"`  // short, and the AI may see it
+	Seconds int       `json:"seconds"` // since the Worker saw the request, with all waiting
 	// Files is what the request needs, also what was already there. Only if Imported.
 	Files []File `json:"files,omitempty"`
 }

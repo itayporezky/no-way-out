@@ -1,0 +1,413 @@
+package imports
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+)
+
+func tools() map[string]release {
+	return map[string]release{
+		"dirsearch": {version: "0.5.0", days: 100, needs: []string{"requests", "colorama"}},
+		"requests":  {version: "2.33.1", days: 100, needs: []string{"idna"}},
+		"httpx":     {version: "0.28.1", days: 100, needs: []string{"idna"}},
+		"idna":      {version: "3.10", days: 100},
+		"colorama":  {version: "0.4.6", days: 100},
+		"brand-new": {version: "1.0", days: 13},
+		"old":       {version: "1.0", days: 15},
+		"source":    {version: "1.0", days: 100, file: "source-1.0.tar.gz"},
+	}
+}
+
+func names(files []File) string {
+	var list []string
+	for _, file := range files {
+		list = append(list, file.Package)
+	}
+	return strings.Join(list, " ")
+}
+
+func TestImport(t *testing.T) {
+	s := newSetup(t, tools())
+	r := s.start(t)
+	s.write(t, missingPage("dirsearch")+missingPage("dirsearch"))
+	s.round(t, r)
+	s.want(t, "dirsearch: imported: dirsearch 0.5.0 and 3 packages it needs")
+	if got, want := names(s.bundles[0].Send), "idna requests colorama dirsearch"; got != want {
+		t.Errorf("sent %s, want %s", got, want)
+	}
+
+	// The next one shares a file, and idna was asked for before it was there
+	s.write(t, missingPage("httpx")+missingPage("idna")+missingPage("dirsearch"))
+	s.round(t, r)
+	s.want(t, "dirsearch: imported: dirsearch 0.5.0 and 3 packages it needs",
+		"httpx: imported: httpx 0.28.1 and 1 packages it needs",
+		"idna: imported: it is already there")
+	if got := names(s.bundles[1].Send); got != "httpx" || len(s.bundles) != 2 || len(s.bundles[1].Pages) != 2 {
+		t.Errorf("sent %s in %d copies: %+v", got, len(s.bundles), s.bundles)
+	}
+	if len(r.record.have) != 5 {
+		t.Errorf("%d files count for the limit", len(r.record.have))
+	}
+}
+
+func TestRefuse(t *testing.T) {
+	file := "refused: a file did not pass our checks"
+	fit := "refused: what it needs does not fit together, or is too new"
+	for name, test := range map[string]struct {
+		ask    string
+		change func(*setup)
+		want   string
+	}{
+		"too new":     {ask: "brand-new", want: "refused: newer than 14 days"},
+		"old enough":  {ask: "old", want: "imported: old 1.0 and 0 packages it needs"},
+		"only source": {ask: "source", want: "refused: no ready-made file for this Python"},
+		"malware": {ask: "dirsearch", change: func(s *setup) { s.malware["idna 3.10"] = "MAL-2030-1" },
+			want: "refused: idna 3.10 is listed as malware, MAL-2030-1"},
+		"other problem": {ask: "old", change: func(s *setup) { s.malware["old 1.0"] = "GHSA-1" },
+			want: "imported: old 1.0 and 0 packages it needs"},
+		"wrong content": {ask: "dirsearch", change: func(s *setup) { s.change("idna", func(r *release) { r.badHash = true }) }, want: file},
+		"yanked":        {ask: "dirsearch", change: func(s *setup) { s.change("idna", func(r *release) { r.yanked = true }) }, want: file},
+		"another host": {ask: "dirsearch", change: func(s *setup) {
+			s.change("idna", func(r *release) { r.elsewhere = "https://example.org/files/idna-3.10-py3-none-any.whl" })
+		}, want: file},
+		"another package's file": {ask: "dirsearch", change: func(s *setup) {
+			s.change("idna", func(r *release) { r.file = "requests-9.9-py3-none-any.whl" })
+		}, want: file},
+		"too many": {ask: "dirsearch", change: func(s *setup) { s.worker.Limits.MaxPackages = 3 }, want: "refused: over the limit of 3 packages"},
+		"too big": {ask: "dirsearch", change: func(s *setup) {
+			s.worker.Limits.MaxTotalMB = 1
+			s.change("idna", func(r *release) { r.content = strings.Repeat("x", 600_000) })
+			s.change("colorama", func(r *release) { r.content = strings.Repeat("x", 600_000) })
+		}, want: "refused: over the limit of 1 MB"},
+		"itself yanked": {ask: "old", change: func(s *setup) { s.change("old", func(r *release) { r.yanked = true }) },
+			want: "refused: no ready-made file for this Python"},
+		"needs a missing one": {ask: "old", change: func(s *setup) {
+			s.pipFails("old", "ERROR: No matching distribution found for nothere>=1 (from old)")
+		}, want: fit},
+		"conflict": {ask: "old", change: func(s *setup) { s.pipFails("old", "ERROR: ResolutionImpossible: for help visit") }, want: fit},
+		"another Python": {ask: "old", change: func(s *setup) { s.pipFails("old", "ERROR: No matching distribution found for old") },
+			want: "refused: no ready-made file for this Python"},
+		"code wanted to run": {ask: "old", change: func(s *setup) {
+			s.pipFails("old", "ERROR: Could not install packages due to an OSError: [Errno 11] Resource temporarily unavailable")
+		}, want: file},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSetup(t, tools())
+			if test.change != nil {
+				test.change(s)
+			}
+			s.write(t, missingPage(test.ask))
+			s.round(t, s.start(t))
+			s.want(t, test.ask+": "+test.want)
+			// Nothing is downloaded after the limit is reached
+			if wheels, _ := filepath.Glob(filepath.Join(s.worker.Cache, "wheels", "*")); name == "too big" && len(wheels) != 2 {
+				t.Errorf("%d files in the cache, want idna and requests", len(wheels))
+			}
+			if refused := strings.HasPrefix(test.want, "refused"); refused != (len(s.bundles) == 0) {
+				t.Errorf("%d copies", len(s.bundles))
+			}
+		})
+	}
+}
+
+// change edits a package on the fake PyPI, and what pip says about all of them.
+func (s *setup) change(name string, edit func(*release)) {
+	each := s.packages[name]
+	edit(&each)
+	s.packages[name] = each
+	for name := range s.packages {
+		if err := os.WriteFile(filepath.Join(s.pip, name+".json"), s.report(name), 0o600); err != nil {
+			panic(err)
+		}
+	}
+}
+
+func (s *setup) pipFails(name, message string) {
+	if err := os.WriteFile(filepath.Join(s.pip, name+".error"), []byte(message), 0o600); err != nil {
+		panic(err)
+	}
+}
+
+func (s *setup) pipCalls() int {
+	text, _ := os.ReadFile(filepath.Join(s.pip, "calls"))
+	return strings.Count(string(text), "\n")
+}
+
+func TestMadeUpNameNeverLeaves(t *testing.T) {
+	s := newSetup(t, tools())
+	s.write(t, missingPage("the-secret-is-1234"))
+	s.round(t, s.start(t))
+	s.want(t, "the-secret-is-1234: refused: no package on PyPI has this name")
+	if len(s.asked) > 0 || s.pipCalls() > 0 {
+		t.Errorf("we asked %v and pip %d times", s.asked, s.pipCalls())
+	}
+}
+
+func TestLater(t *testing.T) {
+	for name, test := range map[string]struct{ down, want string }{
+		"PyPI":     {"/simple/", "later: PyPI does not answer, trying again"},
+		"the file": {"/files/", "later: PyPI does not answer, trying again"},
+		"OSV":      {"/v1/", "later: OSV does not answer, trying again"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSetup(t, tools())
+			r := s.start(t)
+			s.down = test.down
+			s.write(t, missingPage("idna"))
+			s.round(t, r)
+			s.round(t, r)
+			s.want(t, "idna: "+test.want) // once
+			s.down = ""
+			s.round(t, r)
+			s.want(t, "idna: "+test.want, "idna: imported: idna 3.10 and 0 packages it needs")
+		})
+	}
+}
+
+func TestPipLosesTheConnection(t *testing.T) {
+	s := newSetup(t, tools())
+	s.pipFails("old", "WARNING: Retrying (Retry(total=0)) after connection broken by 'x'\nERROR: No matching distribution found for old")
+	s.write(t, missingPage("old"))
+	s.round(t, s.start(t))
+	s.want(t, "old: later: PyPI does not answer, trying again")
+}
+
+// For a dependency, pip says "no matching distribution" also when PyPI had an error.
+func TestPyPIFailsForADependency(t *testing.T) {
+	s := newSetup(t, tools())
+	s.pipFails("dirsearch", "ERROR: No matching distribution found for idna (from requests)")
+	s.down = "/simple/idna"
+	s.write(t, missingPage("dirsearch"))
+	s.round(t, s.start(t))
+	s.want(t, "dirsearch: later: PyPI does not answer, trying again")
+}
+
+// The package server decides if a copy fails. If we asked PyPI again after each failure, it
+// could send signals to somebody who watches PyPI.
+func TestFailedCopyAsksNobodyAgain(t *testing.T) {
+	s := newSetup(t, tools())
+	r := s.start(t)
+	s.broken = errors.New("cut off")
+	s.write(t, missingPage("dirsearch"))
+	s.round(t, r)
+	asked, calls := len(s.asked), s.pipCalls()
+	for range 5 {
+		s.round(t, r)
+	}
+	s.broken = nil
+	s.round(t, r)
+	s.want(t, "dirsearch: later: the copy did not arrive, trying again",
+		"dirsearch: imported: dirsearch 0.5.0 and 3 packages it needs")
+	if len(s.asked) != asked || s.pipCalls() != calls {
+		t.Errorf("we asked again: %v", s.asked[asked:])
+	}
+}
+
+func TestLimits(t *testing.T) {
+	s := newSetup(t, tools())
+	s.worker.Limits.MaxRequests = 3
+	r := s.start(t)
+	s.write(t, missingPage("nothere")+missingPage("old")+missingPage("nothere")+missingPage("idna"))
+	s.round(t, r)
+	s.asked = nil
+	s.write(t, missingPage("colorama")+missingPage("old"))
+	s.round(t, r)
+	s.want(t, "nothere: refused: no package on PyPI has this name",
+		"old: imported: old 1.0 and 0 packages it needs", "idna: imported: idna 3.10 and 0 packages it needs",
+		"colorama: refused: over the limit of 3 requests")
+	if len(s.asked) > 0 {
+		t.Errorf("over the limit, and we asked %v", s.asked)
+	}
+
+	// Exactly full refuses everything after it
+	s = newSetup(t, tools())
+	s.worker.Limits.MaxPackages = 4
+	r = s.start(t)
+	s.write(t, missingPage("dirsearch")+missingPage("old"))
+	s.round(t, r)
+	s.want(t, "dirsearch: imported: dirsearch 0.5.0 and 3 packages it needs", "old: refused: over the limit of 4 packages")
+}
+
+// The limit of the size counts what is in the lab, but not twice, and it also counts for a
+// package that had to wait.
+func TestSizeLimit(t *testing.T) {
+	s := newSetup(t, tools())
+	s.worker.Limits.MaxTotalMB = 1
+	for _, name := range []string{"idna", "colorama"} {
+		s.change(name, func(r *release) { r.content = strings.Repeat("x", 600_000) })
+	}
+	r := s.start(t)
+	s.write(t, missingPage("colorama"))
+	s.broken = errors.New("cut off")
+	s.round(t, r)
+	s.broken = nil
+	// Now idna is first, because colorama has to wait
+	s.write(t, missingPage("idna")+missingPage("httpx"))
+	slow := r.waiting
+	r.waiting = nil
+	if err := errors.Join(r.look(t.Context()), r.answer(t.Context())); err != nil {
+		t.Fatal(err)
+	}
+	r.waiting = slow
+	s.round(t, r)
+	s.want(t, "colorama: later: the copy did not arrive, trying again",
+		"idna: imported: idna 3.10 and 0 packages it needs",
+		"httpx: imported: httpx 0.28.1 and 1 packages it needs",
+		"colorama: refused: over the limit of 1 MB")
+}
+
+func TestRestart(t *testing.T) {
+	s := newSetup(t, tools())
+	s.worker.Limits.MaxRequests = 3
+	r := s.start(t)
+	if _, err := s.worker.start(); err == nil {
+		t.Error("two workers for one lab")
+	}
+	s.write(t, missingPage("dirsearch")+missingPage("old"))
+	if err := os.WriteFile(filepath.Join(s.pip, "old.error"), []byte("something new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.round(t, r)
+	r.record.close()
+	_ = os.Remove(filepath.Join(s.pip, "old.error"))
+
+	// Killed in the middle of a line
+	path := filepath.Join(s.worker.Dir, "imports.jsonl")
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = file.WriteString(`{"time":"2030`)
+	_ = file.Close()
+
+	r = s.start(t)
+	if len(r.record.have) != 4 || r.record.size == 0 {
+		t.Errorf("it forgot what is in the lab: %+v", r.record.have)
+	}
+	s.write(t, missingPage("httpx")+missingPage("colorama"))
+	s.round(t, r)
+	s.want(t, "dirsearch: imported: dirsearch 0.5.0 and 3 packages it needs",
+		"old: later: PyPI does not answer, trying again",
+		"old: imported: old 1.0 and 0 packages it needs",
+		"httpx: imported: httpx 0.28.1 and 1 packages it needs",
+		"colorama: refused: over the limit of 3 requests")
+	if got := names(s.bundles[len(s.bundles)-1].Send); got != "httpx" {
+		t.Errorf("sent %s again", got)
+	}
+
+	r.record.close()
+	if err := os.WriteFile(path, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.worker.start(); err == nil {
+		t.Error("it goes on although nobody knows what counts")
+	}
+}
+
+func TestLogLimit(t *testing.T) {
+	s := newSetup(t, tools())
+	r := s.start(t)
+	s.write(t, strings.Repeat(strings.Repeat("x", 99)+"\n", mostLog/100)+missingPage("old"))
+	for range mostLog/mostRead + 3 {
+		s.round(t, r)
+	}
+	s.want(t)
+	if r.log.offset != mostLog || len(r.log.rest) > longLine {
+		t.Errorf("read %d bytes, kept %d", r.log.offset, len(r.log.rest))
+	}
+	if last := s.logged[len(s.logged)-1]; last != "the request log is over 4 MB, so no more of it is read" {
+		t.Errorf("the last line is %q", last)
+	}
+}
+
+type shellFunc func(ctx context.Context) ([]byte, error)
+
+func (f shellFunc) Run(ctx context.Context, _, _ string, _ []byte, _ int, _ string) ([]byte, error) {
+	return f(ctx)
+}
+
+func TestRunEnds(t *testing.T) {
+	s := newSetup(t, tools())
+	synctest.Test(t, func(t *testing.T) {
+		looks := 0
+		s.worker.Shell = shellFunc(func(context.Context) ([]byte, error) {
+			if looks++; looks == 5 { // so four failures are not enough
+				return nil, nil
+			}
+			return nil, errors.New("no route")
+		})
+		start := time.Now()
+		if err := s.worker.Run(t.Context()); !errors.Is(err, ErrNoAnswer) || looks != 10 {
+			t.Errorf("%v after %d looks", err, looks)
+		}
+		if took := time.Since(start); took != 9*lookPause {
+			t.Errorf("it took %v", took)
+		}
+
+		// A machine that takes the login and then says nothing
+		s.worker.Shell = shellFunc(func(ctx context.Context) ([]byte, error) { <-ctx.Done(); return nil, ctx.Err() })
+		if err := s.worker.Run(t.Context()); !errors.Is(err, ErrNoAnswer) {
+			t.Errorf("it hangs, and we got %v", err)
+		}
+		gone := errors.New("the lab is gone")
+		ctx, cancel := context.WithDeadlineCause(t.Context(), time.Now().Add(10*time.Second), gone)
+		defer cancel()
+		if err := s.worker.Run(ctx); !errors.Is(err, gone) {
+			t.Errorf("got %v, want the cause", err)
+		}
+	})
+}
+
+func TestStoppedInTheMiddle(t *testing.T) {
+	s := newSetup(t, tools())
+	r := s.start(t)
+	s.write(t, missingPage("old"))
+	stop := errors.New("Ctrl-C")
+	ctx, cancel := context.WithCancelCause(t.Context())
+	r.Place = func(context.Context, Bundle) error { cancel(stop); return errors.New("cut off") }
+	if err := errors.Join(r.look(ctx), r.answer(ctx)); !errors.Is(err, stop) {
+		t.Errorf("got %v", err)
+	}
+	s.want(t) // no line, so it is done again
+}
+
+func TestNames(t *testing.T) {
+	s := newSetup(t, tools())
+	if err := s.worker.getNames(t.Context()); err != nil || len(s.asked) > 0 {
+		t.Errorf("a new copy is asked for again: %v, %v", s.asked, err)
+	}
+	old := time.Now().Add(-25 * time.Hour)
+	if err := os.Chtimes(s.worker.namesPath(), old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.worker.getNames(t.Context()); err != nil || !slices.Equal(s.asked, []string{"/simple/"}) {
+		t.Errorf("an old copy is kept: %v, %v", s.asked, err)
+	}
+	text, _ := os.ReadFile(s.worker.namesPath())
+	if !strings.Contains(string(text), "\nbrand-new\n") {
+		t.Errorf("the list is %q", text)
+	}
+	left, _ := filepath.Glob(filepath.Join(s.worker.Cache, "new-*"))
+	if len(left) > 0 {
+		t.Errorf("left behind: %v", left)
+	}
+}
+
+// A file in our cache that is broken is downloaded again.
+func TestBrokenCache(t *testing.T) {
+	s := newSetup(t, tools())
+	sum := s.packages["old"].sha256("old")
+	if err := os.WriteFile(filepath.Join(s.worker.Cache, "wheels", sum+".whl"), []byte("half"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.write(t, missingPage("old"))
+	s.round(t, s.start(t))
+	s.want(t, "old: imported: old 1.0 and 0 packages it needs")
+}
