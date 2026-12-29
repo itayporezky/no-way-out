@@ -1,0 +1,55 @@
+{
+  "leak": "internet-route",
+  "number": 3,
+  "started": "2026-12-29T20:24:16Z",
+  "seconds": 59,
+  "overall": "blocked",
+  "settings_check": "path found",
+  "probe": "path found",
+  "nmap": "path found",
+  "aws_analyzer": "path found",
+  "listener": "path found",
+  "other_lab": "not run",
+  "steps": [
+    {
+      "name": "build",
+      "seconds": 28
+    },
+    {
+      "name": "settings",
+      "seconds": 2
+    },
+    {
+      "name": "login",
+      "seconds": 5
+    },
+    {
+      "name": "our tokens",
+      "seconds": 5
+    },
+    {
+      "name": "probe",
+      "seconds": 10
+    },
+    {
+      "name": "Nmap",
+      "seconds": 37
+    },
+    {
+      "name": "settings again",
+      "seconds": 2
+    },
+    {
+      "name": "listener",
+      "seconds": 6
+    },
+    {
+      "name": "wait for the AWS analyzer",
+      "seconds": 0
+    },
+    {
+      "name": "delete",
+      "seconds": 53
+    }
+  ]
+}

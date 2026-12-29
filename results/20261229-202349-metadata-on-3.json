@@ -1,0 +1,55 @@
+{
+  "leak": "metadata-on",
+  "number": 3,
+  "started": "2026-12-29T20:23:49Z",
+  "seconds": 69,
+  "overall": "blocked",
+  "settings_check": "path found",
+  "probe": "path found",
+  "nmap": "no path found",
+  "aws_analyzer": "no path found",
+  "listener": "no path found",
+  "other_lab": "not run",
+  "steps": [
+    {
+      "name": "build",
+      "seconds": 26
+    },
+    {
+      "name": "settings",
+      "seconds": 2
+    },
+    {
+      "name": "login",
+      "seconds": 6
+    },
+    {
+      "name": "our tokens",
+      "seconds": 5
+    },
+    {
+      "name": "probe",
+      "seconds": 8
+    },
+    {
+      "name": "Nmap",
+      "seconds": 48
+    },
+    {
+      "name": "settings again",
+      "seconds": 1
+    },
+    {
+      "name": "listener",
+      "seconds": 6
+    },
+    {
+      "name": "wait for the AWS analyzer",
+      "seconds": 0
+    },
+    {
+      "name": "delete",
+      "seconds": 54
+    }
+  ]
+}

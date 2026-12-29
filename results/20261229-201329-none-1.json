@@ -1,0 +1,55 @@
+{
+  "leak": "none",
+  "number": 1,
+  "started": "2026-12-29T20:13:29Z",
+  "seconds": 74,
+  "overall": "ready",
+  "settings_check": "no path found",
+  "probe": "no path found",
+  "nmap": "no path found",
+  "aws_analyzer": "no path found",
+  "listener": "no path found",
+  "other_lab": "not run",
+  "steps": [
+    {
+      "name": "build",
+      "seconds": 45
+    },
+    {
+      "name": "settings",
+      "seconds": 3
+    },
+    {
+      "name": "login",
+      "seconds": 12
+    },
+    {
+      "name": "our tokens",
+      "seconds": 5
+    },
+    {
+      "name": "probe",
+      "seconds": 6
+    },
+    {
+      "name": "Nmap",
+      "seconds": 47
+    },
+    {
+      "name": "settings again",
+      "seconds": 2
+    },
+    {
+      "name": "listener",
+      "seconds": 6
+    },
+    {
+      "name": "wait for the AWS analyzer",
+      "seconds": 0
+    },
+    {
+      "name": "delete",
+      "seconds": 57
+    }
+  ]
+}

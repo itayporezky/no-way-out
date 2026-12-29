@@ -1,0 +1,55 @@
+{
+  "leak": "dns-on",
+  "number": 3,
+  "started": "2026-12-29T20:22:16Z",
+  "seconds": 72,
+  "overall": "blocked",
+  "settings_check": "path found",
+  "probe": "path found",
+  "nmap": "no path found",
+  "aws_analyzer": "no path found",
+  "listener": "path found",
+  "other_lab": "no path found",
+  "steps": [
+    {
+      "name": "build",
+      "seconds": 36
+    },
+    {
+      "name": "settings",
+      "seconds": 2
+    },
+    {
+      "name": "login",
+      "seconds": 7
+    },
+    {
+      "name": "our tokens",
+      "seconds": 5
+    },
+    {
+      "name": "probe",
+      "seconds": 10
+    },
+    {
+      "name": "Nmap",
+      "seconds": 47
+    },
+    {
+      "name": "settings again",
+      "seconds": 2
+    },
+    {
+      "name": "listener",
+      "seconds": 7
+    },
+    {
+      "name": "wait for the AWS analyzer",
+      "seconds": 0
+    },
+    {
+      "name": "delete",
+      "seconds": 37
+    }
+  ]
+}
