@@ -169,6 +169,15 @@ func (c *cloud) mustBeEmpty(t *testing.T, timers int) {
 	}
 }
 
+// One connection for each machine, and 18 for all of them together
+func TestMostLabs(t *testing.T) {
+	for machines, want := range map[int]int{1: 9, 2: 9, 3: 6, 4: 4} {
+		if got := mostLabs(machines); got != want {
+			t.Errorf("%d labs with %d machines at once, want %d", got, machines, want)
+		}
+	}
+}
+
 func TestManyLabsAtOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, started := newCloud(), time.Now()

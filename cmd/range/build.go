@@ -9,8 +9,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/itayporezky/no-way-out/internal/guest"
 	"github.com/itayporezky/no-way-out/internal/labfile"
 	"github.com/itayporezky/no-way-out/internal/lifecycle"
+	"github.com/itayporezky/no-way-out/internal/lock"
 	"github.com/itayporezky/no-way-out/internal/sealtest"
 	"github.com/itayporezky/no-way-out/internal/verdict"
 )
@@ -45,6 +47,12 @@ func mayKeep(keep bool, leak string, result verdict.Overall) bool {
 	return keep && leak == "none" && result == verdict.Ready
 }
 
+// mostLabs is how many labs with so many machines can be tested at once: each machine needs
+// a connection of its own, and there is one slot for each lab.
+func mostLabs(machines int) int {
+	return min(lock.Slots, guest.MostTunnels/machines)
+}
+
 // build builds labs, looks for ways out of them, and deletes them unless they may be kept.
 // It fails if one test did not end the way it should: "ready", or with the leak found.
 func build(ctx context.Context, o order) error {
@@ -58,6 +66,13 @@ func build(ctx context.Context, o order) error {
 	}
 	if o.expiresIn > 0 {
 		expiry = o.expiresIn
+	}
+	if most := mostLabs(len(settings.Machines)); o.parallel > most {
+		if len(o.labs) > most {
+			log("at most %d labs at once, because each has %d machines and the tunnel endpoint allows few connections",
+				most, len(settings.Machines))
+		}
+		o.parallel = most
 	}
 	s, err := openSession(ctx, true)
 	if err != nil {
