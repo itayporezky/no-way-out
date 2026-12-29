@@ -66,6 +66,9 @@ type Sources struct {
 	Index string // PyPI's simple index
 	Files string // where every file must come from
 	OSV   string // the list of known malware
+	// Network is Docker's network for the container with pip. On "bridge" it cannot reach
+	// what listens on this computer's 127.0.0.1. Tests need "host", for their PyPI there.
+	Network string
 }
 
 // Public are the real ones.
@@ -73,6 +76,8 @@ var Public = Sources{
 	Index: "https://pypi.org/simple/",
 	Files: "https://files.pythonhosted.org/",
 	OSV:   "https://api.osv.dev/",
+
+	Network: "bridge",
 }
 
 // Worker looks after the requests of one lab.

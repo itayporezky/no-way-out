@@ -228,7 +228,7 @@ func TestPackages(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker.Cache = t.TempDir()
-	worker.Sources = imports.Sources{Index: services.URL + "/simple/", Files: services.URL + "/files/", OSV: services.URL + "/"}
+	worker.Sources = imports.Sources{Index: services.URL + "/simple/", Files: services.URL + "/files/", OSV: services.URL + "/", Network: "host"}
 	decisions := make(chan imports.Decision, 10)
 	say := worker.Decided
 	worker.Decided = func(d imports.Decision) { say(d); decisions <- d }

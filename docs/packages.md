@@ -134,8 +134,8 @@ In this order. The first one that fails decides.
 6. **Download**, with a size limit, and compare the SHA-256.
 
 ```
-pip --isolated install --quiet --no-cache-dir --dry-run --ignore-installed --only-binary :all: \
-    --uploaded-prior-to 2030-01-17T12:00:00Z --index-url https://pypi.org/simple/ --report - dirsearch
+pip --isolated install --quiet --no-cache-dir --dry-run --ignore-installed --disable-pip-version-check \
+    --only-binary :all: --uploaded-prior-to 2030-01-17T12:00:00Z --index-url https://pypi.org/simple/ --report - dirsearch
 ```
 
 The container has pip 26.3.1, pinned by its hash, because `--uploaded-prior-to` is new. It is
@@ -145,7 +145,8 @@ in the lab. The lab itself has Ubuntu's pip 24.0. The last number of the Python 
 
 A package can name the address of source code that it needs, and pip would run that code to learn
 more. pip refuses such an address from PyPI, and Docker makes sure: the container may have only
-two processes, which are Docker's init and pip itself. So pip cannot start anything.
+two processes, which are Docker's init and pip itself. So pip cannot start anything. It is on Docker's
+own network, and cannot reach what listens only on this computer's `127.0.0.1`.
 
 ## The copy
 

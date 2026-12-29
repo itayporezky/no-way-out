@@ -76,7 +76,7 @@ func TestRealPip(t *testing.T) {
 	}
 
 	// The same without the limit of processes runs it. So the silence above means something.
-	args := pipArgs(s.worker.Sources.Index, "direct", time.Now())
+	args := pipArgs(s.worker.Sources, "direct", time.Now())
 	at := slices.Index(args, "--pids-limit")
 	out, _ := exec.CommandContext(t.Context(), "docker", slices.Delete(args, at, at+2)...).CombinedOutput()
 	if ran.Load() == 0 {

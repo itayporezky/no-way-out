@@ -40,19 +40,18 @@ const (
 // pip cannot start another one.
 //
 //	--init            passes our signal on to pip, so that Ctrl-C ends the container too
-//	--network host    a test has its PyPI on 127.0.0.1
 //	--tmpfs, --memory a big package cannot fill our disk or memory
 //
 // https://pip.pypa.io/en/stable/cli/pip_install/
-func pipArgs(index, name string, before time.Time) []string {
+func pipArgs(from Sources, name string, before time.Time) []string {
 	return []string{
-		"run", "--rm", "--init", "--network", "host",
+		"run", "--rm", "--init", "--network", from.Network,
 		"--pids-limit", "2", "--user", "nobody", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
 		"--read-only", "--tmpfs", "/tmp:size=1g", "--memory", "2g",
 		pipImage,
 		"pip", "--isolated", "install", "--quiet", "--no-cache-dir", "--dry-run", "--ignore-installed",
-		"--only-binary", ":all:", "--uploaded-prior-to", before.UTC().Format(time.RFC3339),
-		"--index-url", index, "--report", "-", name,
+		"--disable-pip-version-check", "--only-binary", ":all:", "--uploaded-prior-to", before.UTC().Format(time.RFC3339),
+		"--index-url", from.Index, "--report", "-", name,
 	}
 }
 
@@ -80,7 +79,7 @@ func (w *Worker) resolve(ctx context.Context, name string, before time.Time) ([]
 	limit, cancel := context.WithTimeout(ctx, pipTime)
 	defer cancel()
 	var report, messages limited
-	cmd := exec.CommandContext(limit, "docker", pipArgs(w.Sources.Index, name, before)...)
+	cmd := exec.CommandContext(limit, "docker", pipArgs(w.Sources, name, before)...)
 	cmd.Stdout, cmd.Stderr = &report, &messages
 	// Docker passes SIGTERM on to the container. SIGKILL would leave it running.
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }

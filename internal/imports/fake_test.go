@@ -246,7 +246,7 @@ func newSetup(t *testing.T, packages map[string]release) *setup {
 	s.worker = &Worker{
 		Dir: t.TempDir(), Cache: t.TempDir(),
 		Limits:  labfile.Imports{MinAgeDays: 14, MaxRequests: 30, MaxPackages: 60, MaxTotalMB: 300},
-		Sources: Sources{Index: s.URL + "/simple/", Files: s.URL + "/files/", OSV: s.URL + "/"},
+		Sources: Sources{Index: s.URL + "/simple/", Files: s.URL + "/files/", OSV: s.URL + "/", Network: "host"},
 		Address: "10.20.1.70", Shell: s.lab, Place: s.Place,
 		Decided: func(Decision) {},
 		Log:     func(format string, args ...any) { s.logged = append(s.logged, fmt.Sprintf(format, args...)) },
