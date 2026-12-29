@@ -41,9 +41,9 @@ func TestLeakIsNoticedForTheRightReason(t *testing.T) {
 		"metadata": {"metadata-on", []verdict.Check{{Name: verdict.MetadataOff, Status: wrong},
 			{Machine: "ai", Name: "metadata", Status: leak}, {Machine: "company", Name: "metadata", Status: leak}}, nil},
 		// Each tool alone is enough, and that the other one missed it stays in the report
-		"only Nmap on one, only the probe on the other": {"port-8443", []verdict.Check{route, identity, firewall,
-			{Machine: "ai", Name: "nmap", Status: leak}, {Machine: "ai", Name: "tcp-8443", Status: verdict.NoPathFound},
-			{Machine: "company", Name: "tcp-8443", Status: leak}}, nil},
+		"only Nmap on one, only the probe on the other": {"internet-route", []verdict.Check{route, identity, firewall,
+			{Machine: "ai", Name: "nmap", Status: leak}, {Machine: "ai", Name: "tcp-443", Status: verdict.NoPathFound},
+			{Machine: "company", Name: "tcp-443", Status: leak}}, nil},
 		"the hole was not open": {"internet-route", []verdict.Check{route, identity, firewall},
 			[]string{"the attempts on ai (tcp-443 or nmap)", "the attempts on company (tcp-443 or nmap)"}},
 		"one setting not noticed": {"internet-route", []verdict.Check{route, firewall,
