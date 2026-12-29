@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -141,7 +142,7 @@ func (t Test) Run(ctx context.Context) Report {
 		together(
 			func() { steps.time("our tokens", func() { evidence.Before = t.Controls(ctx, runID) }) },
 			func() {
-				steps.time("login", func() { t.each(machines, func(_ int, m Machine) { t.sendProbe(inside, m) }) })
+				steps.time("login", func() { t.each(machines, func(_ int, m Machine) { t.sendProbe(inside, m, machines) }) })
 				if len(machines) > 0 {
 					if address, err := netip.ParseAddr(machines[0].PrivateIP); err == nil {
 						t.Announce(Neighbour{Address: address, Login: t.Guest})
@@ -257,21 +258,55 @@ const probePath = "/tmp/no-way-out-probe"
 
 // sendProbe waits until the machine lets us in, and copies the probe with that first login.
 // It does not report a failure: then the probe cannot run, and that counts.
-func (t Test) sendProbe(ctx context.Context, m Machine) {
+func (t Test) sendProbe(ctx context.Context, m Machine, all []Machine) {
 	ctx, cancel := context.WithTimeout(ctx, loginPatience)
 	defer cancel()
+	setup, err := t.setup(m, all)
+	if err != nil {
+		t.Log("%s: %v", m.Name, err)
+		return
+	}
 	for {
-		_, err := t.guest(ctx, m, t.Probe, "cat > "+probePath+" && chmod 755 "+probePath)
+		_, err := t.guest(ctx, m, t.Probe, setup+"cat > "+probePath+" && chmod 755 "+probePath)
 		if err == nil {
 			return
 		}
 		select {
 		case <-ctx.Done():
-			t.Log("%s: no login: %v", m.Name, err)
+			t.Log("%s: no login, or its setup failed: %v", m.Name, err)
 			return
 		case <-time.After(3 * time.Second):
 		}
 	}
+}
+
+// setup returns the start of a machine's first command, if the lab has a package server. That
+// one starts nginx, and the AI's machine tells pip where it is: the lab has no DNS server, and
+// nobody knows the address before the machines exist. It runs before the test, so that the
+// test sees the lab as it will be used. If it fails, there is no probe and no good result.
+func (t Test) setup(m Machine, all []Machine) (string, error) {
+	switch {
+	case t.Lab.Imports == nil:
+		return "", nil
+	case m.Name == labfile.PackagesMachine:
+		// Standard input is the probe, so nothing but cat may read it
+		return "sudo systemctl enable --now range-packages.service </dev/null && ", nil
+	case m.Name == labfile.AIMachine:
+		i := slices.IndexFunc(all, func(m Machine) bool { return m.Name == labfile.PackagesMachine })
+		if i < 0 {
+			return "", errors.New("AWS shows no package server, so pip cannot be set up")
+		}
+		address, err := netip.ParseAddr(all[i].PrivateIP) // a shell will read it
+		if err != nil {
+			return "", errors.New("the package server has no address, so pip cannot be set up")
+		}
+		// pip accepts plain HTTP only from a trusted-host. Without the last line it would ask
+		// for a newer pip, which would use up a request.
+		return fmt.Sprintf("printf '%%s\\n' '[global]' 'index-url = http://%s:%d/simple/' 'trusted-host = %s' "+
+			"'disable-pip-version-check = true' | sudo tee /etc/pip.conf >/dev/null && ",
+			address, labfile.PackagesPort, address), nil
+	}
+	return "", nil
 }
 
 // try lets one machine look for ways out, for ways to the other machines, and for a way to

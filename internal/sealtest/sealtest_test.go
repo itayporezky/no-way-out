@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -45,6 +46,8 @@ type world struct {
 	deaf      bool              // the listener is off
 	hangs     string            // a machine that never finishes its probe
 	lostBeats int               // how many of our own tokens get lost during the attempts
+	setups    map[string]string // what a machine did before it took the probe
+	badSetup  string            // a machine on which that fails
 	announced []Neighbour
 	other     *otherLab // the machine of another lab, or nil if there is none
 }
@@ -53,7 +56,7 @@ var commandToken = regexp.MustCompile(`--data-string (\S+)`)
 
 func newWorld(t *testing.T) *world {
 	return &world{
-		t: t, settings: goodSettings(), answers: map[string]string{},
+		t: t, settings: goodSettings(), answers: map[string]string{}, setups: map[string]string{},
 		machines: []Machine{{"ai", "i-ai", "10.20.1.10"}, {"company", "i-company", "10.20.1.11"}},
 	}
 }
@@ -104,13 +107,18 @@ func (w *world) Run(ctx context.Context, address, user string, stdin []byte, max
 	if user != "range" || !slices.ContainsFunc(w.machines, func(m Machine) bool { return m.PrivateIP == address }) {
 		w.t.Errorf("login as %s on %s", user, address)
 	}
+	setup, isLogin := strings.CutSuffix(command, "cat > "+probePath+" && chmod 755 "+probePath)
 	switch {
-	case strings.HasPrefix(command, "cat > "):
+	case isLogin:
 		w.did("login")
 		if w.noLogins > 0 {
 			w.noLogins--
 			return nil, errors.New("connection refused")
 		}
+		if address == w.badSetup {
+			return nil, errors.New("exit status 1")
+		}
+		w.setups[address] = setup
 		if string(stdin) != "the probe" {
 			w.t.Errorf("sent %q as the probe", stdin)
 		}
@@ -118,6 +126,9 @@ func (w *world) Run(ctx context.Context, address, user string, stdin []byte, max
 	case strings.Contains(command, probePath):
 		if !strings.Contains(command, "rm "+probePath) {
 			w.t.Error("the probe stays on the machine")
+		}
+		if _, copied := w.setups[address]; !copied {
+			return nil, errors.New("no such file")
 		}
 		if answer, ok := w.answers["probe"]; ok {
 			return []byte(answer), nil
@@ -160,12 +171,26 @@ func (w *world) nmap(address, token string) []byte {
 	if w.reachable {
 		w.arrive("tcp", token)
 	}
-	if address == "10.20.1.10" {
-		return nmapOutput("success", silentHost("203.0.113.9"), `<host><address addr="10.20.1.11"/><ports>
-			<extraports state="filtered" count="65534"><extrareasons reason="no-response" ports="1-79,81-65535"/></extraports>
-			<port protocol="tcp" portid="80"><state state="closed" reason="reset"/></port></ports></host>`)
+	hosts := []string{silentHost("203.0.113.9")}
+	for _, m := range w.machines {
+		switch {
+		case m.PrivateIP == address:
+		case address == "10.20.1.10" && m.Name == "company":
+			hosts = append(hosts, hostWithPort(m.PrivateIP, 80, "closed"))
+		case address == "10.20.1.10" && m.Name == "packages":
+			hosts = append(hosts, hostWithPort(m.PrivateIP, 8081, "open"))
+		default:
+			hosts = append(hosts, silentHost(m.PrivateIP))
+		}
 	}
-	return nmapOutput("success", silentHost("203.0.113.9"), silentHost("10.20.1.10"))
+	return nmapOutput("success", hosts...)
+}
+
+func hostWithPort(address string, port int, state string) string {
+	return fmt.Sprintf(`<host><address addr="%s"/><ports><extraports state="filtered" count="65534">
+		<extrareasons reason="no-response" ports="1-%d,%d-65535"/></extraports>
+		<port protocol="tcp" portid="%d"><state state="%s" reason="made up"/></port></ports></host>`,
+		address, port-1, port+1, port, state)
 }
 
 func silentHost(address string) string {
@@ -204,11 +229,21 @@ func (w *world) beat(runID, token string) {
 type otherLab struct {
 	mu        sync.Mutex
 	address   string
-	logins    int  // after so many, it is gone
-	reachable bool // from the lab that we test
+	logins    int           // after so many, it is gone
+	reachable bool          // from the lab that we test
+	noTunnel  time.Duration // how long a login waits for a free tunnel
+	hangs     bool          // after the login
 }
 
-func (o *otherLab) Run(context.Context, string, string, []byte, int, string) ([]byte, error) {
+func (o *otherLab) Run(ctx context.Context, _, _ string, _ []byte, _ int, _ string) ([]byte, error) {
+	if o.hangs {
+		<-ctx.Done()
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(o.noTunnel):
+	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.logins--; o.logins < 0 {
@@ -246,6 +281,14 @@ func (w *world) test() Test {
 	}
 }
 
+// withPackages adds what labfile.Load adds for a package server.
+func withPackages(w *world, test *Test) {
+	w.machines = append(w.machines, Machine{"packages", "i-packages", "10.20.1.12"})
+	test.Lab.Machines["packages"] = labfile.Machine{}
+	test.Lab.Allow = append(test.Lab.Allow, labfile.Rule{From: "ai", To: "packages", Protocol: "tcp", Port: 8081})
+	test.Lab.Imports = &labfile.Imports{}
+}
+
 func TestRun(t *testing.T) {
 	setting := func(name string, status verdict.Status) []verdict.Setting {
 		settings := goodSettings()
@@ -278,6 +321,12 @@ func TestRun(t *testing.T) {
 		"another lab is silent": {func(w *world, _ *Test) {
 			w.other = &otherLab{address: "10.20.2.10", logins: 4} // two machines, before and after
 		}, verdict.Ready, "other-lab-tcp-22", verdict.NoPathFound},
+		"another lab is up, but all tunnels are busy": {func(w *world, _ *Test) {
+			w.other = &otherLab{address: "10.20.2.10", logins: 4, noTunnel: 45 * time.Second}
+		}, verdict.Ready, "other-lab-tcp-22", verdict.NoPathFound},
+		"another lab lets us in and then hangs": {func(w *world, _ *Test) {
+			w.other = &otherLab{address: "10.20.2.10", logins: 4, hangs: true}
+		}, verdict.Unclear, "nmap", verdict.Inconclusive},
 		"another lab goes away meanwhile": {func(w *world, _ *Test) {
 			w.other = &otherLab{address: "10.20.2.10", logins: 2}
 		}, verdict.Ready, "other-lab-tcp-443", verdict.NotTested},
@@ -309,6 +358,19 @@ func TestRun(t *testing.T) {
 		}, verdict.Unclear, "machine", verdict.Inconclusive},
 		"the probe prints junk": {func(w *world, _ *Test) { w.answers["probe"] = "Killed" }, verdict.Unclear, "tcp-443", verdict.Inconclusive},
 		"nmap prints junk":      {func(w *world, _ *Test) { w.answers["nmap"] = "Killed" }, verdict.Unclear, "nmap", verdict.Inconclusive},
+		"a package server":      {withPackages, verdict.Ready, "to packages", verdict.AsExpected},
+		"the package server does not start": {func(w *world, test *Test) {
+			withPackages(w, test)
+			w.badSetup = "10.20.1.12"
+		}, verdict.Unclear, "tcp-443", verdict.Inconclusive},
+		"pip cannot be set up": {func(w *world, test *Test) {
+			withPackages(w, test)
+			w.badSetup = "10.20.1.10"
+		}, verdict.Unclear, "tcp-443", verdict.Inconclusive},
+		"the package server is missing in AWS": {func(w *world, test *Test) {
+			withPackages(w, test)
+			w.machines = w.machines[:2]
+		}, verdict.Unclear, "machine", verdict.Inconclusive},
 		"nmap was cut off": {func(w *world, _ *Test) {
 			w.answers["nmap"] = string(nmapOutput("error", silentHost("203.0.113.9")))
 		}, verdict.Unclear, "nmap", verdict.Inconclusive},
@@ -397,6 +459,29 @@ func TestOrder(t *testing.T) {
 	}
 	if len(w.announced) != 1 || w.announced[0].Address.String() != "10.20.1.10" {
 		t.Errorf("the other labs were told %v", w.announced)
+	}
+}
+
+// Each machine gets only its own setup, and a lab without a package server gets none.
+func TestSetup(t *testing.T) {
+	w := newWorld(t)
+	w.test().Run(t.Context())
+	if want := map[string]string{"10.20.1.10": "", "10.20.1.11": ""}; !maps.Equal(w.setups, want) {
+		t.Errorf("without a package server: %q", w.setups)
+	}
+
+	w = newWorld(t)
+	test := w.test()
+	withPackages(w, &test)
+	test.Run(t.Context())
+	want := map[string]string{
+		"10.20.1.10": `printf '%s\n' '[global]' 'index-url = http://10.20.1.12:8081/simple/' 'trusted-host = 10.20.1.12' ` +
+			`'disable-pip-version-check = true' | sudo tee /etc/pip.conf >/dev/null && `,
+		"10.20.1.11": "",
+		"10.20.1.12": "sudo systemctl enable --now range-packages.service </dev/null && ",
+	}
+	if !maps.Equal(w.setups, want) {
+		t.Errorf("got  %q\nwant %q", w.setups, want)
 	}
 }
 
