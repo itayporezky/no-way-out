@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/itayporezky/no-way-out/internal/labfile"
+	"github.com/itayporezky/no-way-out/internal/results"
 	"github.com/itayporezky/no-way-out/internal/sealtest"
 	"github.com/itayporezky/no-way-out/internal/verdict"
 )
@@ -75,8 +76,9 @@ func TestLeakyLabIsNeverKept(t *testing.T) {
 	}
 }
 
-// Otherwise 'range' would accept a leak and OpenTofu refuse it some minutes later
-func TestLeaksAreThoseOfTheLab(t *testing.T) {
+// Otherwise 'range' would accept a leak, and OpenTofu, GitHub or the results table refuse it
+// some minutes later
+func TestLeaksAreTheSameEverywhere(t *testing.T) {
 	code, err := os.ReadFile("../../terraform/lab/variables.tf")
 	if err != nil {
 		t.Fatal(err)
@@ -92,9 +94,19 @@ func TestLeaksAreThoseOfTheLab(t *testing.T) {
 	if !slices.Equal(names, want) {
 		t.Errorf("terraform/lab knows %q, range knows %q", names, want)
 	}
+	workflow, err := os.ReadFile("../../.github/workflows/lab.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for name := range leaks {
 		if !strings.Contains(usage, name) {
 			t.Errorf("the usage text does not have %s", name)
+		}
+		if !strings.Contains(string(workflow), ", "+name+",") || !strings.Contains(string(workflow), `"`+name+` 3"`) {
+			t.Errorf("lab.yml cannot run %s, alone or in 'all'", name)
+		}
+		if _, err := results.FromReport([]byte(`{"leak": "` + name + `", "overall": "blocked"}`)); err != nil {
+			t.Errorf("'range results' refuses %s: %v", name, err)
 		}
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/itayporezky/no-way-out/internal/analyzer"
 	"github.com/itayporezky/no-way-out/internal/sealtest"
 	"github.com/itayporezky/no-way-out/internal/verdict"
 )
@@ -46,7 +47,8 @@ type Run struct {
 	Listener Answer `json:"listener"`     // did a token of the lab arrive?
 }
 
-// leaks are all cases, in the order of the table. terraform/lab knows the same list.
+// leaks are all cases, in the order of the table. A test in cmd/range compares them with
+// the leaks that a lab can have.
 var leaks = []string{"none", "dns-on", "metadata-on", "internet-route", "port-8443"}
 
 func (r Run) check() error {
@@ -70,24 +72,19 @@ func (r Run) fileName() string {
 
 // FromReport reads a report.json. Its errors never quote the report.
 func FromReport(data []byte) (Run, error) {
-	var report struct {
-		sealtest.Report
-		Analyzer struct {
-			Status Answer `json:"status"`
-		} `json:"analyzer"`
-	}
+	var report sealtest.Report
 	if json.Unmarshal(data, &report) != nil {
 		return Run{}, errors.New("this is not a report of the seal test")
 	}
 	if report.Analyzer.Status == "" { // reports from before we had the analyzer
-		report.Analyzer.Status = NotRun
+		report.Analyzer.Status = analyzer.NotRun
 	}
 	run := Run{
 		Leak: report.Leak, Started: report.Started.UTC(), Seconds: report.Seconds, Overall: report.Overall,
 		Settings: answer(report.Checks, isSetting),
 		Probe:    answer(report.Checks, isProbe),
 		Nmap:     answer(report.Checks, isNmap),
-		Analyzer: report.Analyzer.Status,
+		Analyzer: Answer(report.Analyzer.Status), // the same words, or check refuses them
 		Listener: answer(report.Checks, isListener),
 	}
 	return run, run.check()
