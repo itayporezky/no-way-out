@@ -132,11 +132,11 @@ run "people" {
     error_message = "The operator may start, stop and see executions of this timer, and nothing else."
   }
 
-  # All inline policies of a role share a limit of 10240 characters, and the one in
-  # bootstrap uses most of it
+  # All inline policies of a role share a limit of 10240 characters. Bootstrap may use
+  # 9240 of them, this layer 400 and terraform/listener 600.
   assert {
-    condition     = length(aws_iam_role_policy.operator.policy) < 1000
-    error_message = "This leaves too little room next to the operator policy in bootstrap."
+    condition     = length(aws_iam_role_policy.operator.policy) <= 400
+    error_message = "This leaves too little room next to the other policies of range-operator."
   }
 
   assert {
