@@ -99,6 +99,10 @@ func TestAudit(t *testing.T) {
 	volume := &fakeaws.Thing{Type: "volume", ID: "vol-a", Tags: map[string]string{
 		"project": "no-way-out", "layer": "lab", "lab_id": "lab-a"}}
 
+	tagged := func(kind, id, layer string) *fakeaws.Thing {
+		return &fakeaws.Thing{Type: kind, ID: id, Tags: map[string]string{"project": "no-way-out", "layer": layer}}
+	}
+
 	for name, test := range map[string]struct {
 		things  []*fakeaws.Thing
 		prepare func(*fakeaws.EC2, *fakeaws.S3)
@@ -126,6 +130,21 @@ func TestAudit(t *testing.T) {
 		"an untagged stranger": {
 			things: []*fakeaws.Thing{stray},
 			want:   []string{"security-group sg-stray has no project tag"},
+		},
+		"base images": {
+			things: []*fakeaws.Thing{tagged("image", "ami-1", "image"), tagged("snapshot", "snap-1", "image")},
+		},
+		"a killed image build": {
+			things: []*fakeaws.Thing{tagged("instance", "i-builder", "image"), tagged("vpc", "vpc-builder", "image")},
+			want:   []string{"instance i-builder belongs to an image build", "vpc vpc-builder belongs to an image build"},
+		},
+		"our tag without a known layer": {
+			things: []*fakeaws.Thing{
+				tagged("instance", "i-other", "other"),
+				{Type: "volume", ID: "vol-1", Tags: map[string]string{"project": "no-way-out", "lab_id": "lab-a"}},
+			},
+			prepare: func(_ *fakeaws.EC2, s *fakeaws.S3) { takeLock(t, s, "lab-a", noon.Add(time.Hour)) },
+			want:    []string{`instance i-other has our project tag, but its layer is "other"`, `volume vol-1 has our project tag, but its layer is ""`},
 		},
 		"no baseline": {
 			things:  []*fakeaws.Thing{stray},

@@ -27,6 +27,7 @@ func others() []*fakeaws.Thing {
 		&fakeaws.Thing{Type: "network-interface", ID: "eni-builder", VPC: "vpc-builder", GoesWith: "i-builder"},
 		&fakeaws.Thing{Type: "volume", ID: "vol-image", Tags: map[string]string{
 			"project": "no-way-out", "layer": "image", "lab_id": "lab-a"}},
+		&fakeaws.Thing{Type: "volume", ID: "vol-no-layer", Tags: map[string]string{"project": "no-way-out"}},
 
 		&fakeaws.Thing{Type: "vpc", ID: "vpc-old"},
 		&fakeaws.Thing{Type: "subnet", ID: "subnet-old", VPC: "vpc-old"},
@@ -96,6 +97,35 @@ func TestDeleteEmptiesOneLabAndNothingElse(t *testing.T) {
 	}
 }
 
+// A killed image build goes away. The images, the labs and older things stay.
+func TestDeleteImageBuild(t *testing.T) {
+	build := fakeaws.Lab("build") // has the same kinds of things, wired the same way
+	for _, thing := range build {
+		if thing.Tags != nil {
+			thing.Tags = map[string]string{"project": "no-way-out", "layer": "image"}
+		}
+	}
+	image := map[string]string{"project": "no-way-out", "layer": "image"}
+	keep := append(fakeaws.Lab("lab-b"),
+		&fakeaws.Thing{Type: "image", ID: "ami-base", Tags: image},
+		&fakeaws.Thing{Type: "snapshot", ID: "snap-base", Tags: image},
+		&fakeaws.Thing{Type: "vpc", ID: "vpc-old"},
+	)
+	want := (&fakeaws.EC2{Things: keep}).IDs()
+	client := &fakeaws.EC2{Things: append(build, keep...)}
+
+	var left []Resource
+	var err error
+	for range 10 {
+		if left, err = DeleteImageBuild(ctx, client); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := client.IDs(); len(left) > 0 || !slices.Equal(sorted(got...), sorted(want...)) {
+		t.Errorf("says %v is left, and in the account is\n%v\nwant\n%v", left, got, want)
+	}
+}
+
 func TestLists(t *testing.T) {
 	client := &fakeaws.EC2{Things: append(fakeaws.Lab("lab-a"), others()...)}
 
@@ -120,8 +150,8 @@ func TestLists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := len(project), 2*len(lab)+6; got != want {
-		t.Errorf("the project has %d things, want both labs and 6 of the image layer: %v", got, project)
+	if got, want := len(project), 2*len(lab)+7; got != want {
+		t.Errorf("the project has %d things, want both labs, 6 of the image layer and one without a layer: %v", got, project)
 	}
 
 	strangers, err := ListOthers(ctx, client)

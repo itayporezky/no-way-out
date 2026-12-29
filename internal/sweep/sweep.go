@@ -30,7 +30,7 @@ type Resource struct {
 
 func (r Resource) String() string { return r.Type + " " + r.ID }
 
-// deleteOrder is every kind that a lab can have. A kind comes after the ones that
+// deleteOrder is every kind that a lab or an image build can have. A kind comes after the ones that
 // use it. Routes and firewall rules have no line of their own: routes go with their
 // table, and rules are removed just before the groups.
 var deleteOrder = []string{
@@ -52,11 +52,10 @@ func List(ctx context.Context, client API, labID string) ([]Resource, error) {
 	return resources(found), err
 }
 
-// ListProject returns everything of ours in the layers lab and image.
+// ListProject returns everything of ours, whatever its layer. So a thing is either
+// here or in ListOthers, and none can hide between the two.
 func ListProject(ctx context.Context, client API) ([]Resource, error) {
-	found, err := find(ctx, client, func(t thing) bool {
-		return t.ours && (t.Layer == "lab" || t.Layer == "image")
-	})
+	found, err := find(ctx, client, func(t thing) bool { return t.ours })
 	return resources(found), err
 }
 
@@ -75,7 +74,22 @@ func ListOthers(ctx context.Context, client API) ([]Resource, error) {
 // An error means that something went wrong which waiting may not fix. Then 'left'
 // can be incomplete, and must not be read as "nothing left".
 func Delete(ctx context.Context, client API, labID string) (left []Resource, err error) {
-	lab, err := findLab(ctx, client, labID)
+	return deleteAll(ctx, client, func() ([]thing, error) { return findLab(ctx, client, labID) })
+}
+
+// DeleteImageBuild is Delete for what a killed image build left behind: its machine
+// and network. It keeps finished images and snapshots.
+func DeleteImageBuild(ctx context.Context, client API) (left []Resource, err error) {
+	return deleteAll(ctx, client, func() ([]thing, error) {
+		return find(ctx, client, func(t thing) bool {
+			return t.ours && t.Layer == "image" && t.Type != "image" && t.Type != "snapshot"
+		})
+	})
+}
+
+// deleteAll makes one pass over what 'look' finds.
+func deleteAll(ctx context.Context, client API, look func() ([]thing, error)) (left []Resource, err error) {
+	things, err := look()
 	if err != nil {
 		return nil, err
 	}
@@ -85,9 +99,9 @@ func Delete(ctx context.Context, client API, labID string) (left []Resource, err
 	for _, kind := range deleteOrder {
 		if kind == "security-group" {
 			// Two groups can name each other in their rules, and then neither can go
-			failed = append(failed, removeRules(ctx, client, lab))
+			failed = append(failed, removeRules(ctx, client, things))
 		}
-		for _, t := range lab {
+		for _, t := range things {
 			if t.Type != kind || t.busy {
 				continue
 			}
@@ -96,21 +110,21 @@ func Delete(ctx context.Context, client API, labID string) (left []Resource, err
 			}
 		}
 	}
-	for _, t := range lab {
+	for _, t := range things {
 		if !slices.Contains(deleteOrder, t.Type) {
-			failed = append(failed, fmt.Errorf("%s: labs never make this, so look at it and delete it by hand", t))
+			failed = append(failed, fmt.Errorf("%s: we never make this, so look at it and delete it by hand", t))
 		}
 	}
 
 	// Ask AWS again instead of trusting the answers above
-	left, err = List(ctx, client, labID)
+	things, err = look()
 	if err != nil {
 		return nil, errors.Join(append(failed, err)...)
 	}
-	if len(left) == 0 {
+	if len(things) == 0 {
 		return nil, nil
 	}
-	return left, errors.Join(failed...)
+	return resources(things), errors.Join(failed...)
 }
 
 func findLab(ctx context.Context, client API, labID string) ([]thing, error) {
@@ -164,10 +178,10 @@ func deleteOne(ctx context.Context, client API, t thing) error {
 	return err
 }
 
-// removeRules empties every security group of the lab.
-func removeRules(ctx context.Context, client API, lab []thing) error {
+// removeRules empties every security group among these things.
+func removeRules(ctx context.Context, client API, things []thing) error {
 	var failed []error
-	for _, t := range lab {
+	for _, t := range things {
 		if t.Type != "security-group" {
 			continue
 		}

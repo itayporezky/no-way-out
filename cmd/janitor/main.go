@@ -159,8 +159,15 @@ func (j janitor) look(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 	for _, r := range ours {
-		if r.Layer == "lab" && (active == nil || r.LabID != active.LabID) {
+		switch {
+		case r.Layer == "lab" && active != nil && r.LabID == active.LabID:
+		case r.Layer == "lab":
 			findings = append(findings, fmt.Sprintf("%s belongs to lab %q, which should be gone.", r, r.LabID))
+		case r.Layer == "image" && (r.Type == "image" || r.Type == "snapshot"): // these stay between labs
+		case r.Layer == "image":
+			findings = append(findings, fmt.Sprintf("%s belongs to an image build. That is fine only if one is running now.", r))
+		default:
+			findings = append(findings, fmt.Sprintf("%s has our project tag, but its layer is %q.", r, r.Layer))
 		}
 	}
 
