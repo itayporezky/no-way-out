@@ -14,6 +14,9 @@
 #
 #   scripts/lab-ssh.sh --make-login DIR [VALIDITY]
 #   LAB_SSH_DIR=DIR scripts/lab-ssh.sh INSTANCE_ID [COMMAND...]
+#
+# The listener has other users, who need other names in the certificate. For them,
+# scripts/listener.sh sets LAB_SSH_USER and LAB_SSH_PRINCIPALS.
 set -euo pipefail
 umask 077 # the files below are for us only
 
@@ -26,7 +29,7 @@ make_login() {
 
     # <( ) hands the CA key to ssh-keygen through a pipe, so it is never a file
     # here. 'clear' takes away every extra right, such as port forwarding.
-    ssh-keygen -q -I lab-ssh -n range -V "$validity" -O clear -O permit-pty \
+    ssh-keygen -q -I lab-ssh -n "${LAB_SSH_PRINCIPALS:-range}" -V "$validity" -O clear -O permit-pty \
         -s <(aws ssm get-parameter --name /no-way-out/ssh-ca --with-decryption \
             --query Parameter.Value --output text) "$dir/key.pub"
 }
@@ -75,4 +78,4 @@ options=(
 )
 
 # Not exec: this shell must stay to delete the login afterwards
-ssh "${options[@]}" -l range "$instance" "$@"
+ssh "${options[@]}" -l "${LAB_SSH_USER:-range}" "$instance" "$@"

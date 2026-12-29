@@ -82,9 +82,10 @@ test: init-tofu
         go test ./...
     fi
 
-# Test the probe and the listener against each other in Docker
+# Test the probe, the listener and the listener's installation in Docker
 test-docker:
     test/docker/run.sh
+    test/docker/listener.sh
 
 # gitleaks passes with "no leaks found" when git itself fails, so 'secrets' runs
 # git once first. -m adds what merge commits changed, which git log leaves out.
@@ -106,6 +107,18 @@ ssh-ca:
 # Build the base image in AWS and print its ID (AWS_PROFILE=range-operator)
 image:
     images/build.sh
+
+# Install the listener on its machine, or update it (AWS_PROFILE=range-operator)
+listener-deploy:
+    scripts/listener.sh deploy
+
+# Start the listener's machine and wait until it answers (AWS_PROFILE=range-operator)
+listener-on:
+    scripts/listener.sh on
+
+# Stop the listener's machine (AWS_PROFILE=range-operator)
+listener-off:
+    scripts/listener.sh off
 
 # The same source gives the same file, so OpenTofu only updates the Lambda after a
 # real change. That needs one Go version, no local paths or git details inside the
