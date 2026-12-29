@@ -12,7 +12,6 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/itayporezky/no-way-out/internal/sealtest"
 	"github.com/itayporezky/no-way-out/internal/verdict"
 )
 
@@ -46,7 +45,7 @@ func (s summary) print(w io.Writer) {
 		ok, result, other, test, problem := "yes", "not tested", string(verdict.NotTested), "", ""
 		if o.report != nil {
 			result, test = string(o.report.Overall), seconds(o.report.Seconds)
-			other = strings.TrimSuffix(string(otherLab(*o.report)), " by this check")
+			other = strings.TrimSuffix(string(o.report.OtherLab()), " by this check")
 		}
 		if o.problem == nil {
 			good++
@@ -97,7 +96,7 @@ func (o outcome) MarshalJSON() ([]byte, error) {
 		Problem  string          `json:"problem,omitempty"`
 	}{Name: o.name(), LabID: o.labID, OtherLab: verdict.NotTested, Seconds: int(o.took.Seconds())}
 	if o.report != nil {
-		line.Result, line.OtherLab = o.report.Overall, otherLab(*o.report)
+		line.Result, line.OtherLab = o.report.Overall, o.report.OtherLab()
 	}
 	if o.problem != nil {
 		line.Problem = o.problem.Error()
@@ -135,7 +134,7 @@ func (s summary) problem() error {
 		if !slices.Contains(leaks[o.leak].settings, verdict.NoRouteOut) {
 			closed++
 		}
-		tried = tried || o.report != nil && otherLab(*o.report) == verdict.NoPathFound
+		tried = tried || o.report != nil && o.report.OtherLab() == verdict.NoPathFound
 	}
 	switch {
 	case bad > 0:
@@ -144,25 +143,4 @@ func (s summary) problem() error {
 		return errors.New("no lab could try to reach another one that was up, so nobody knows if it can")
 	}
 	return nil
-}
-
-// otherLab sums up what a lab saw of the hub and of another lab: a leak if anything
-// answered, and "no path found" only if one machine tried both ports of a lab that was up.
-func otherLab(report sealtest.Report) verdict.Status {
-	silent := map[string]int{}
-	for _, c := range report.Checks {
-		between := strings.HasPrefix(c.Name, "other-lab-")
-		if c.Status == verdict.Leak && (between || strings.HasPrefix(c.Name, "hub-")) {
-			return verdict.Leak
-		}
-		if between && c.Status == verdict.NoPathFound {
-			silent[c.Machine]++
-		}
-	}
-	for _, ports := range silent {
-		if ports == 2 {
-			return verdict.NoPathFound
-		}
-	}
-	return verdict.NotTested
 }

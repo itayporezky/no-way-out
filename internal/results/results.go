@@ -102,7 +102,7 @@ func FromReport(data []byte) (Run, error) {
 		Nmap:     answer(report.Checks, isNmap),
 		Analyzer: Answer(report.Analyzer.Status), // the same words, or check refuses them
 		Listener: answer(report.Checks, isListener),
-		OtherLab: answer(report.Checks, isOtherLab),
+		OtherLab: otherLab(report),
 		Steps:    report.Steps,
 	}
 	return run, run.check()
@@ -129,6 +129,17 @@ func answer(checks []verdict.Check, belongs func(verdict.Check) bool) Answer {
 		}
 	}
 	return result
+}
+
+// otherLab is stricter than answer: silence counts only if another lab was really up.
+func otherLab(report sealtest.Report) Answer {
+	switch report.OtherLab() {
+	case verdict.Leak:
+		return Found
+	case verdict.NoPathFound:
+		return Nothing
+	}
+	return NotRun
 }
 
 // Lab-wide checks that are not about a setting. Package verdict writes them.

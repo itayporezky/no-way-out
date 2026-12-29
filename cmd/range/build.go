@@ -240,7 +240,7 @@ func (b *batch) loginLasts(lab lifecycle.Lab) error {
 
 // judge says why a deleted lab did not end the way it should, or nil.
 func (p planned) judge(report sealtest.Report, lab *labfile.Lab) error {
-	if otherLab(report) == verdict.Leak {
+	if report.OtherLab() == verdict.Leak {
 		return errors.New("this lab reached the hub or another lab. No planted leak does that")
 	}
 	if p.leak != "none" {

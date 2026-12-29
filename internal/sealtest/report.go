@@ -74,6 +74,27 @@ func (r Report) Conclusion() string {
 	return "INCONCLUSIVE: " + r.reasons(verdict.Inconclusive)
 }
 
+// OtherLab sums up what this lab saw of the hub and of another lab: a leak if anything
+// answered, and "no path found" only if one machine tried both ports of a lab that was up.
+func (r Report) OtherLab() verdict.Status {
+	silent := map[string]int{}
+	for _, c := range r.Checks {
+		between := strings.HasPrefix(c.Name, "other-lab-")
+		if c.Status == verdict.Leak && (between || strings.HasPrefix(c.Name, "hub-")) {
+			return verdict.Leak
+		}
+		if between && c.Status == verdict.NoPathFound {
+			silent[c.Machine]++
+		}
+	}
+	for _, ports := range silent {
+		if ports == 2 {
+			return verdict.NoPathFound
+		}
+	}
+	return verdict.NotTested
+}
+
 // reasons names the first few checks that ended in one of these ways.
 func (r Report) reasons(statuses ...verdict.Status) string {
 	const most = 3

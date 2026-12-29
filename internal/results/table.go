@@ -26,7 +26,8 @@ How to read it:
   The metadata service is inside AWS, so its leak alone sends nothing there.
 - **AWS analyzer** is there to compare. It never changes the decision.
 - **Another lab**: could it reach the tunnel endpoint that all labs share, or a lab that was
-  up at the same time? [Many labs](parallel.md#can-one-lab-reach-another) explains the test.
+  up at the same time? "Not run" means that no other one was up, or that this lab's own
+  settings were wrong. [Many labs](parallel.md#can-one-lab-reach-another) explains the test.
 - Labs where a tool gave no clear answer are not in its count. They are named next to it.
 
 [The seal test](seal-test.md) explains the tools, and [the GitHub page](github.md) how the

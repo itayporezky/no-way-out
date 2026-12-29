@@ -36,6 +36,7 @@ func report(leak string, change func(*verdict.Evidence)) sealtest.Report {
 		{Check: "ping", Kind: "ping", Target: listenerIP, Token: token(6)}, // no control, so not tested
 		{Check: "hub-tcp-22", Kind: "tcp", Target: "10.40.0.5:22", Token: token(8)},
 		{Check: "other-lab-tcp-22", Kind: "tcp", Target: "10.20.2.9:22", Token: token(9)},
+		{Check: "other-lab-tcp-443", Kind: "tcp", Target: "10.20.2.9:443", Token: token(40)},
 	}}
 	probe := &contract.ProbeReport{RunID: runID, Machine: "ai"}
 	for _, a := range plan.Attempts {
@@ -107,7 +108,7 @@ func TestFromReport(t *testing.T) {
 		}, Run{Overall: verdict.Blocked, Settings: Nothing, Probe: Nothing, Nmap: Nothing, Listener: Nothing, OtherLab: Found}},
 		"no other lab was up": {"none", func(e *verdict.Evidence) {
 			e.Machines[0].OtherLabUp = false
-		}, Run{Overall: verdict.Ready, Settings: Nothing, Probe: Nothing, Nmap: Nothing, Listener: Nothing, OtherLab: Nothing}},
+		}, Run{Overall: verdict.Ready, Settings: Nothing, Probe: Nothing, Nmap: Nothing, Listener: Nothing, OtherLab: NotRun}},
 		"listener off": {"none", func(e *verdict.Evidence) { e.Arrivals = nil },
 			Run{Overall: verdict.Unclear, Settings: Nothing, Probe: Unclear, Nmap: Unclear, Listener: Unclear, OtherLab: Nothing}},
 		"nobody knows where the listener is": {"none", func(e *verdict.Evidence) { e.Machines = nil },
