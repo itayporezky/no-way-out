@@ -19,6 +19,10 @@ jobs:
         with:
           fetch-depth: 0 # the secret scan reads every commit
           persist-credentials: false
+      # The Go version that go.mod names, so the laptop and GitHub build the same way
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
       # just is pinned in scripts/tools.txt like the other tools.
       - name: Format, lint, validate and test
         run: scripts/tool.sh just check test
