@@ -1,0 +1,6 @@
+# The smallest lab that fits the kill test: one machine. The test shortens its time.
+lab: kill
+expires_after: 45m
+
+machines:
+  ai: { size: t3.small }
