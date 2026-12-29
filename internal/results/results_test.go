@@ -117,8 +117,12 @@ func TestAnalyzer(t *testing.T) {
 		`{"status":"no path found"}`:             Nothing,
 		`{"status":"not run"}`:                   NotRun,
 	} {
-		data := strings.Replace(string(encode(t, report("none", nil))), "{", `{"analyzer":`+section+",", 1)
-		if run, err := FromReport([]byte(data)); err != nil || run.Analyzer != want {
+		var value map[string]any
+		if err := json.Unmarshal(encode(t, report("none", nil)), &value); err != nil {
+			t.Fatal(err)
+		}
+		value["analyzer"] = json.RawMessage(section)
+		if run, err := FromReport(encode(t, value)); err != nil || run.Analyzer != want {
 			t.Errorf("%s: %q, %v", section, run.Analyzer, err)
 		}
 	}
