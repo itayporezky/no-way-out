@@ -1,0 +1,221 @@
+package sweep
+
+import (
+	"context"
+	"errors"
+	"os"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/itayporezky/no-way-out/internal/fakeaws"
+)
+
+var ctx = context.Background()
+
+// others is what must survive: the image layer, another lab, and older things that
+// belong to somebody else, one of them with tags that look a little like ours.
+func others() []*fakeaws.Thing {
+	image := map[string]string{"project": "no-way-out", "layer": "image"}
+	lookalike := map[string]string{"project": "shop", "layer": "lab", "lab_id": "lab-a"}
+	return append(fakeaws.Lab("lab-b"),
+		&fakeaws.Thing{Type: "image", ID: "ami-base", Tags: image},
+		&fakeaws.Thing{Type: "snapshot", ID: "snap-base", Tags: image},
+		&fakeaws.Thing{Type: "vpc", ID: "vpc-builder", Tags: image},
+		&fakeaws.Thing{Type: "instance", ID: "i-builder", VPC: "vpc-builder", Tags: image},
+		&fakeaws.Thing{Type: "network-interface", ID: "eni-builder", VPC: "vpc-builder", GoesWith: "i-builder"},
+		&fakeaws.Thing{Type: "volume", ID: "vol-image", Tags: map[string]string{
+			"project": "no-way-out", "layer": "image", "lab_id": "lab-a"}},
+
+		&fakeaws.Thing{Type: "vpc", ID: "vpc-old"},
+		&fakeaws.Thing{Type: "subnet", ID: "subnet-old", VPC: "vpc-old"},
+		&fakeaws.Thing{Type: "security-group", ID: "sg-old", VPC: "vpc-old"},
+		&fakeaws.Thing{Type: "security-group", ID: "sg-old-default", VPC: "vpc-old", Default: true},
+		&fakeaws.Thing{Type: "route-table", ID: "rtb-old", VPC: "vpc-old"},
+		&fakeaws.Thing{Type: "internet-gateway", ID: "igw-old", VPC: "vpc-old"},
+		&fakeaws.Thing{Type: "network-interface", ID: "eni-old", VPC: "vpc-old"},
+		&fakeaws.Thing{Type: "network-interface", ID: "eni-old-lambda", VPC: "vpc-old", MadeByAWS: true},
+		&fakeaws.Thing{Type: "natgateway", ID: "nat-old", VPC: "vpc-old"},
+		&fakeaws.Thing{Type: "vpc-endpoint", ID: "vpce-old", VPC: "vpc-old"},
+		&fakeaws.Thing{Type: "elastic-ip", ID: "eipalloc-old"},
+		&fakeaws.Thing{Type: "volume", ID: "vol-old"},
+		&fakeaws.Thing{Type: "dhcp-options", ID: "dopt-old"},
+		&fakeaws.Thing{Type: "snapshot", ID: "snap-old"},
+		&fakeaws.Thing{Type: "volume", ID: "vol-shop", Tags: lookalike},
+		&fakeaws.Thing{Type: "vpc", ID: "vpc-shop", Tags: lookalike},
+		&fakeaws.Thing{Type: "subnet", ID: "subnet-shop", VPC: "vpc-shop"},
+		// Somebody else's, although it is inside the lab's network
+		&fakeaws.Thing{Type: "network-interface", ID: "eni-shop", VPC: "vpc-lab-a", Tags: lookalike},
+	)
+}
+
+func ids(list []Resource) []string {
+	var found []string
+	for _, r := range list {
+		found = append(found, r.ID)
+	}
+	slices.Sort(found)
+	return found
+}
+
+func sorted(list ...string) []string {
+	slices.Sort(list)
+	return list
+}
+
+// One lab with one of everything goes away, over several passes. Nothing else does.
+func TestDeleteEmptiesOneLabAndNothingElse(t *testing.T) {
+	client := &fakeaws.EC2{Things: append(fakeaws.Lab("lab-a"), others()...)}
+
+	passes := 0
+	for {
+		left, err := Delete(ctx, client, "lab-a")
+		if err != nil {
+			t.Fatalf("pass %d: %v", passes, err)
+		}
+		if passes++; len(left) == 0 {
+			break
+		}
+		if passes > 10 {
+			t.Fatalf("still there after %d passes: %v", passes, left)
+		}
+	}
+	// The machine and the endpoint take a while, so what they use is refused at first
+	if passes < 2 {
+		t.Error("everything went in one pass, so this did not test repeating")
+	}
+
+	want := (&fakeaws.EC2{Things: others()}).IDs()
+	if got := client.IDs(); !slices.Equal(sorted(got...), sorted(want...)) {
+		t.Errorf("left in the account:\n%v\nwant:\n%v", got, want)
+	}
+
+	if left, err := Delete(ctx, client, "lab-a"); len(left) > 0 || err != nil {
+		t.Errorf("deleting a lab that is gone gave %v, %v", left, err)
+	}
+}
+
+func TestLists(t *testing.T) {
+	client := &fakeaws.EC2{Things: append(fakeaws.Lab("lab-a"), others()...)}
+
+	lab, err := List(ctx, client, "lab-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// With the untagged network cards, without what AWS deletes with the network.
+	// Rules are not listed: they are part of their group.
+	want := sorted("dopt-lab-a", "eice-lab-a", "eni-eice-lab-a", "eni-i-lab-a", "eni-loose-lab-a", "i-lab-a",
+		"igw-lab-a", "rtb-lab-a", "sg1-lab-a", "sg2-lab-a", "subnet-lab-a", "vol-loose-lab-a", "vol-root-lab-a", "vpc-lab-a")
+	if got := ids(lab); !slices.Equal(got, want) {
+		t.Errorf("lab-a is\n%v\nwant\n%v", got, want)
+	}
+	for _, r := range lab {
+		if r.LabID != "lab-a" || r.Layer != "lab" {
+			t.Errorf("%s is in lab %q and layer %q", r, r.LabID, r.Layer)
+		}
+	}
+
+	project, err := ListProject(ctx, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := len(project), 2*len(lab)+6; got != want {
+		t.Errorf("the project has %d things, want both labs and 6 of the image layer: %v", got, project)
+	}
+
+	strangers, err := ListOthers(ctx, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = sorted("vpc-old", "subnet-old", "sg-old", "rtb-old", "igw-old", "eni-old", "nat-old", "vpce-old",
+		"eipalloc-old", "vol-old", "dopt-old", "snap-old", "vol-shop", "vpc-shop", "subnet-shop", "eni-shop")
+	if got := ids(strangers); !slices.Equal(got, want) {
+		t.Errorf("not ours:\n%v\nwant\n%v", got, want)
+	}
+}
+
+// If AWS does not answer one question, nobody may read that as "nothing left".
+func TestErrorsAreNotSuccess(t *testing.T) {
+	refused := errors.New("request limit exceeded")
+	for _, call := range methods() {
+		if !strings.HasPrefix(call, "Describe") {
+			continue
+		}
+		client := &fakeaws.EC2{Things: fakeaws.Lab("lab-a"), Fail: map[string]error{call: refused}}
+		if _, err := Delete(ctx, client, "lab-a"); !errors.Is(err, refused) {
+			t.Errorf("%s fails, but Delete says %v", call, err)
+		}
+		if call == "DescribeSecurityGroupRules" {
+			continue // the lists do not need it
+		}
+		if _, err := List(ctx, client, "lab-a"); !errors.Is(err, refused) {
+			t.Errorf("%s fails, but List says %v", call, err)
+		}
+		if _, err := ListOthers(ctx, client); !errors.Is(err, refused) {
+			t.Errorf("%s fails, but ListOthers says %v", call, err)
+		}
+	}
+}
+
+// A delete that AWS refuses for a real reason is reported, and does not stop the rest.
+func TestRefusedDeleteIsReported(t *testing.T) {
+	refused := errors.New("not authorized")
+	client := &fakeaws.EC2{Things: fakeaws.Lab("lab-a"), Fail: map[string]error{"DeleteVolume": refused}}
+	var left []Resource
+	var err error
+	for range 10 {
+		left, err = Delete(ctx, client, "lab-a")
+	}
+	if !errors.Is(err, refused) {
+		t.Errorf("got error %v, want the refusal", err)
+	}
+	if got := ids(left); !slices.Equal(got, []string{"vol-loose-lab-a"}) {
+		t.Errorf("left %v, want only the volume", got)
+	}
+}
+
+// The timer must never delete an image, even one with lab tags. It says so instead.
+func TestUnexpectedKindIsLeftAlone(t *testing.T) {
+	tags := map[string]string{"project": "no-way-out", "layer": "lab", "lab_id": "lab-a"}
+	client := &fakeaws.EC2{Things: []*fakeaws.Thing{{Type: "image", ID: "ami-1", Tags: tags}}}
+	left, err := Delete(ctx, client, "lab-a")
+	if len(left) != 1 || err == nil || !strings.Contains(err.Error(), "ami-1") {
+		t.Errorf("got %v, %v", left, err)
+	}
+}
+
+func TestLabIDIsNeeded(t *testing.T) {
+	// A lab resource without a lab_id must not match an empty name
+	client := &fakeaws.EC2{Things: []*fakeaws.Thing{
+		{Type: "volume", ID: "vol-1", Tags: map[string]string{"project": "no-way-out", "layer": "lab"}},
+	}}
+	if _, err := Delete(ctx, client, ""); err == nil || len(client.Things) != 1 {
+		t.Errorf("got %v, and %d things left", err, len(client.Things))
+	}
+}
+
+// A call that the role does not allow would only show up when the timer fires.
+func TestJanitorRoleAllowsEveryCall(t *testing.T) {
+	policy, err := os.ReadFile("../../terraform/control/janitor_policy.tf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range methods() {
+		if !strings.Contains(string(policy), `"ec2:`+call+`"`) {
+			t.Errorf("terraform/control/janitor_policy.tf does not allow ec2:%s", call)
+		}
+	}
+	if got, want := strings.Count(string(policy), `"ec2:`), len(methods()); got != want {
+		t.Errorf("the policy names %d EC2 actions, the code uses %d", got, want)
+	}
+}
+
+func methods() []string {
+	api := reflect.TypeFor[API]()
+	var names []string
+	for i := range api.NumMethod() {
+		names = append(names, api.Method(i).Name)
+	}
+	return names
+}
