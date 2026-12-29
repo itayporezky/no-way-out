@@ -1,0 +1,33 @@
+# Pull requests with updates, once a month. docs/github.md says what this does not cover.
+# Nothing newer than 14 days, the same rule as for packages in a lab. Fixes for known
+# vulnerabilities do not wait: they come from a setting of the repository, not from here.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule: { interval: monthly }
+    cooldown: { default-days: 14 }
+    groups:
+      go: { patterns: ["*"] }
+
+  - package-ecosystem: github-actions
+    directories: [/, /.github/actions/aws-login]
+    schedule: { interval: monthly }
+    cooldown: { default-days: 14 }
+    groups:
+      actions: { patterns: ["*"] }
+
+  # All layers together, because they use the same version of the AWS provider
+  - package-ecosystem: opentofu
+    directories: [/terraform/*]
+    schedule: { interval: monthly }
+    cooldown: { default-days: 14 }
+    groups:
+      providers: { patterns: ["*"] }
+
+  - package-ecosystem: docker
+    directory: /test/docker
+    schedule: { interval: monthly }
+    cooldown: { default-days: 14 }
+    groups:
+      images: { patterns: ["*"] }

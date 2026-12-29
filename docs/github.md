@@ -121,6 +121,18 @@ bin/range results runs/test-by-hand.json
 `just check` fails if [docs/results.md](results.md) does not fit the files. The workflow does
 not commit anything itself, so it needs no right to change the repository.
 
+## Updates and known vulnerabilities
+
+- **`just vulns`** looks for known vulnerabilities in the Go code that we call, also in Go itself. GitHub runs it
+  for every push, and every Monday, because new ones become known without a change of ours. For one in Go,
+  raise the version in `go.mod`, then install the [janitor](deletion.md#setup) and the
+  [listener](listener.md) again: they keep the Go that built them.
+- **Dependabot** opens pull requests once a month (`.github/dependabot.yml`), for versions that are at least 14
+  days old: Go modules, actions, the AWS provider, and the images in `test/docker`. Its pull requests cannot
+  log in to AWS, like all others.
+- **Nobody updates these for you:** Go itself, the tools in `scripts/tools.txt`, and the images inside
+  `internal/imports/pip.go` and `internal/sealtest/controls.go`.
+
 ## What others can see
 
 Once a repository is public, its
