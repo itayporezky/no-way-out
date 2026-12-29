@@ -107,7 +107,8 @@ there. So the worker
 - drops a line that is longer than 4 KB, is no JSON, or is not finished by a newline yet
 - accepts only `GET`, 404 and exactly `/simple/NAME/`, where NAME is normalised
   (`^[a-z0-9]+(-[a-z0-9]+)*$`) and has at most 64 characters
-- counts and drops everything else, and never prints it.
+- counts and drops everything else, and never prints it
+- refuses the first name over `max_requests` with a line of its own, and only counts the names after it.
 
 The same name again costs nothing. pip always asks for normalised names, so nothing real is lost.
 
@@ -116,7 +117,7 @@ The same name again costs nothing. pip always asks for normalised names, so noth
 In this order. The first one that fails decides.
 
 1. **Is a limit used up?** Every different name counts as a request, whatever the answer is. Once
-   the limit of requests, packages or MB is reached, everything after it is refused, also a package
+   the limit of requests, packages or MB is reached, every new name is refused, also a package
    that needs no new file.
 2. **Is it the name of a package on PyPI?** We look it up in our own copy of the list of names. So
    a made-up name never leaves our computer. The copy is replaced after a day. PyPI's own list is
@@ -126,12 +127,17 @@ In this order. The first one that fails decides.
    sure that no code of a package runs (see below). `--uploaded-prior-to` leaves out every file
    that is too new.
 4. **Every file:** from `files.pythonhosted.org`, with a SHA-256, not withdrawn, and within the
-   limits of number and size.
+   limit of number.
 5. **OSV**, a public list of problems in packages: an ID that starts with `MAL-` for one
    of these exact versions means malware, and refuses all of it. No answer means "not now", never
    "yes". Only `MAL-` counts: a few bad releases are listed only under other kinds of ID, and this
    check lets them through.
-6. **Download**, with a size limit, and compare the SHA-256.
+6. **The size of all files together**, before the first download. So a request that is too big does
+   not fill our disk.
+7. **Download**, no more than that size, and compare the SHA-256.
+
+The files stay in `~/.cache/no-way-out/packages`, for all labs. Each start of the command deletes the
+oldest ones over 5,000 MB.
 
 ```
 pip --isolated install --quiet --no-cache-dir --dry-run --ignore-installed --disable-pip-version-check \
@@ -207,19 +213,29 @@ between their two pages, the first one is there without the second, until the ne
 | | `refused: what it needs does not fit together, or is too new` |
 | | `refused: pip cannot work out what it needs` |
 | | `refused: a file did not pass our checks` |
+| | `refused: the copy did not arrive 5 times` |
 | | `refused: NAME VERSION is listed as malware, MAL-2030-1` |
-| `later` | `later: PyPI does not answer, trying again` |
+| `later` | `later: being checked`, `later: being copied` |
+| | `later: PyPI does not answer, trying again` |
+| | `later: pip found no way to install it, trying again` |
 | | `later: OSV does not answer, trying again` |
 | | `later: the copy did not arrive, trying again` |
 
 - Imported and refused are final for this lab. `later` is tried again every 30 seconds, and gets a
   new line only when the result or the reason changes.
+- pip often does not say that PyPI had an error. So "found no way" becomes a refusal only after the
+  second time, or after the third if we do not know pip's message.
+- `being checked` is written before the first question about a name goes out, and `being copied`, with
+  the files, before a copy starts. They are no decisions, so the screen does not show them. They
+  make the limits hold: only the lab can say if a copy arrived, and it may lie. So **its files count
+  from the start of the copy**, and a name counts also if somebody stops us right after the question.
 - When only the copy failed, only the copy is tried again, without asking PyPI. Otherwise somebody
-  who took over the package server could let copies fail, and each retry would be a signal outside.
+  who took over the package server could let copies fail, and each retry would be a signal outside. After
+  5 tries it is refused, because each one can send up to `max_total_mb` again.
 - `seconds` counts from the moment when the worker saw the request, with all waiting.
 - This file is also the worker's memory. After a restart it reads the lab's log from the start, skips
   names with a final line, and counts the limits from these lines.
-- An import that was stopped in the middle has no line. It is done again.
+- An import that was stopped in the middle has no decision. It is done again, and counts once.
 
 ## The command
 

@@ -10,13 +10,16 @@ import (
 	"syscall"
 )
 
-// record is imports.jsonl: every decision about this lab, one per line. It is also our
-// memory, so a new Worker goes on with the same limits.
+// record is imports.jsonl: every decision about this lab, and every start of a check or a
+// copy, one per line. It is also our memory, so a new Worker goes on with the same limits.
 type record struct {
 	file *os.File
 	last map[string]Decision // by name. Every name in here has cost one request
-	have []File              // what is in the lab, in the order of arrival
-	size int64               // of all of these
+	// sent is every file whose copy has started, and the limits count these. Only the lab
+	// can say if a copy arrived, and it may lie.
+	sent []File
+	size int64  // of all of these
+	have []File // the ones that arrived, in this order. pages name only these
 }
 
 // openRecord also locks the file. Linux frees the lock when the process ends, however it ends.
@@ -74,15 +77,18 @@ func (r *record) add(decision Decision) error {
 
 func (r *record) count(decision Decision) {
 	r.last[decision.Name] = decision
-	for _, file := range r.missing(decision.Files) {
-		r.have = append(r.have, file)
+	for _, file := range missing(decision.Files, r.sent) {
+		r.sent = append(r.sent, file)
 		r.size += file.Size
+	}
+	if decision.Result == Imported {
+		r.have = append(r.have, missing(decision.Files, r.have)...)
 	}
 }
 
-// find returns the file with this content, if it is in the lab.
-func (r *record) find(sha256 string) (File, bool) {
-	for _, file := range r.have {
+// find returns the file with this content, if it is in the list.
+func find(list []File, sha256 string) (File, bool) {
+	for _, file := range list {
 		if file.SHA256 == sha256 {
 			return file, true
 		}
@@ -90,11 +96,11 @@ func (r *record) find(sha256 string) (File, bool) {
 	return File{}, false
 }
 
-// missing returns the files that are not in the lab yet.
-func (r *record) missing(files []File) []File {
+// missing returns the files that are not in the list.
+func missing(files, list []File) []File {
 	var missing []File
 	for _, file := range files {
-		if _, there := r.find(file.SHA256); !there {
+		if _, there := find(list, file.SHA256); !there {
 			missing = append(missing, file)
 		}
 	}

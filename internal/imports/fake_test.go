@@ -14,6 +14,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -102,6 +103,7 @@ func (o *outside) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case folder == "/files/":
 		for owner, each := range o.packages {
 			if each.fileName(owner) == name {
+				w.Header().Set("Content-Length", strconv.Itoa(len(owner+each.content)))
 				_, _ = io.WriteString(w, owner+each.content)
 			}
 		}
@@ -163,7 +165,9 @@ type lab struct {
 	log     string // path of the log
 	there   []string
 	bundles []Bundle
-	broken  error // Place fails
+	broken  error           // Place fails, after it got all bytes
+	leaked  map[string]bool // what it got in failed copies, by hash
+	copies  int             // also the failed ones
 }
 
 func (l *lab) Run(ctx context.Context, address, user string, _ []byte, maxOutput int, command string) ([]byte, error) {
@@ -191,12 +195,22 @@ func (l *lab) write(t *testing.T, text string) {
 
 // Place checks what the real one relies on: every file on a page is in the lab by then.
 func (l *lab) Place(_ context.Context, b Bundle) error {
+	l.copies++
 	if l.broken != nil {
+		if l.leaked == nil {
+			l.leaked = map[string]bool{}
+		}
+		for _, file := range b.Send {
+			l.leaked[file.SHA256] = true
+		}
 		return l.broken
 	}
 	for _, file := range b.Send {
 		content, err := os.ReadFile(file.Path)
-		if err != nil || int64(len(content)) != file.Size || fmt.Sprintf("%x", sha256.Sum256(content)) != file.SHA256 {
+		if err != nil {
+			return err
+		}
+		if int64(len(content)) != file.Size || fmt.Sprintf("%x", sha256.Sum256(content)) != file.SHA256 {
 			return fmt.Errorf("%s is not what it should be", file.Name)
 		}
 		l.there = append(l.there, file.Name)
@@ -285,7 +299,7 @@ func (s *setup) round(t *testing.T, r *run) {
 	}
 }
 
-// decisions is imports.jsonl as "NAME: REASON" lines.
+// decisions is imports.jsonl as "NAME: REASON" lines, without the lines that are only notes.
 func (s *setup) decisions(t *testing.T) []string {
 	t.Helper()
 	text, err := os.ReadFile(filepath.Join(s.worker.Dir, "imports.jsonl"))
@@ -300,6 +314,9 @@ func (s *setup) decisions(t *testing.T) []string {
 		}
 		if !strings.HasPrefix(decision.Reason, string(decision.Result)+": ") {
 			t.Errorf("result %q with reason %q", decision.Result, decision.Reason)
+		}
+		if strings.HasPrefix(decision.Reason, "later: being ") {
+			continue
 		}
 		list = append(list, decision.Name+": "+decision.Reason)
 	}

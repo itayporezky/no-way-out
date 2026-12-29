@@ -19,13 +19,18 @@ const (
 	lookTime   = 30 * time.Second // ssh gives up on a connection after 20
 	mostSilent = 2 * time.Minute  // so a short break of our network does not matter
 	retryPause = 30 * time.Second
+	mostCopies = 5 // tries for one package. Each can send max_total_mb again
 	bytesPerMB = 1_000_000
+	mostCache  = 5_000 * bytesPerMB
 )
 
-// Prepare builds the container with pip and gets the list of PyPI's names. It is slow only
-// the first time.
+// Prepare builds the container with pip, gets the list of PyPI's names, and keeps our cache
+// small. It is slow only the first time.
 func (w *Worker) Prepare(ctx context.Context) error {
-	if err := os.MkdirAll(filepath.Join(w.Cache, "wheels"), 0o755); err != nil {
+	if err := os.MkdirAll(w.wheels(), 0o755); err != nil {
+		return err
+	}
+	if err := w.trim(mostCache); err != nil {
 		return err
 	}
 	if err := buildPip(ctx); err != nil {
@@ -140,7 +145,14 @@ func (r *run) look(ctx context.Context) error {
 // answer decides about every request whose time has come.
 func (r *run) answer(ctx context.Context) error {
 	var waiting []*pending
+	over := 0
 	for _, request := range r.waiting {
+		// One line says that the limit of requests is reached. A hostile lab can ask for
+		// thousands of names more, and they would hide everything else.
+		if _, counted := r.record.last[request.name]; !counted && len(r.record.last) > r.Limits.MaxRequests {
+			over++
+			continue
+		}
 		if time.Now().Before(request.again) {
 			waiting = append(waiting, request)
 			continue
@@ -181,31 +193,45 @@ func (r *run) answer(ctx context.Context) error {
 		r.Decided(decision)
 	}
 	r.waiting = waiting
+	if over > 0 {
+		r.Log("%d more names over the limit of %d requests", over, r.Limits.MaxRequests)
+	}
+	return nil
+}
+
+// note writes a line that is no decision, before others hear a name or the lab gets files.
+// So both count for the limits whatever happens next, also if somebody stops us.
+func (r *run) note(name, doing string, files []File) error {
+	line := Decision{Time: time.Now().UTC().Truncate(time.Second), Name: name, Result: Later, Reason: "later: " + doing, Files: files}
+	if err := r.record.add(line); err != nil {
+		return fmt.Errorf("write down that %s is %s: %w", name, doing, err)
+	}
 	return nil
 }
 
 // bringIn takes one request all the way into the lab. It returns the reason and the files
 // for the decision, or an *outcome if the package does not get in.
 func (r *run) bringIn(ctx context.Context, request *pending) (string, []File, error) {
-	if err := r.usedUp(request.name); err != nil {
-		return "", nil, err
-	}
-	// Asked for on its own, before another package brought it along
-	if files := r.record.of(request.name); len(files) > 0 {
-		return "imported: it is already there", files, nil
-	}
 	if request.checked == nil {
+		if err := r.usedUp(request.name); err != nil {
+			return "", nil, err
+		}
+		// Asked for on its own, before another package brought it along
+		if files := r.record.of(request.name); len(files) > 0 {
+			return "imported: it is already there", files, nil
+		}
 		files, err := r.check(ctx, request.name)
 		if err != nil {
 			return "", nil, err
 		}
-		request.checked = files
+		request.checked, request.failed = files, 0
 	}
 	files := request.checked
-	send := r.record.missing(files)
-	// Again, because another package may have come in since the check
-	if err := r.fits(send); err != nil {
-		return "", nil, err
+	send := missing(files, r.record.have)
+	if len(missing(send, r.record.sent)) > 0 { // or an earlier try has counted them
+		if err := r.note(request.name, "being copied", files); err != nil {
+			return "", nil, err
+		}
 	}
 	bundle := Bundle{Name: request.name, Send: send}
 	for _, file := range files {
@@ -218,19 +244,25 @@ func (r *run) bringIn(ctx context.Context, request *pending) (string, []File, er
 		bundle.Pages = append(bundle.Pages, page)
 	}
 	if err := r.Place(ctx, bundle); err != nil {
-		return "", nil, later(err, "the copy did not arrive")
+		if errors.Is(err, os.ErrNotExist) {
+			request.checked = nil // a file is gone from our cache, so get it again
+		}
+		return "", nil, unsure(err, mostCopies, "the copy did not arrive", fmt.Sprintf("the copy did not arrive %d times", mostCopies))
 	}
 	asked := files[len(files)-1]
 	return fmt.Sprintf("imported: %s %s and %d packages it needs", asked.Package, asked.Version, len(files)-1), files, nil
 }
 
-// usedUp refuses everything as soon as one limit is reached.
+// usedUp refuses every new request as soon as one limit is reached. One that we have already
+// counted goes on: maybe its own files are what reached the limit.
 func (r *run) usedUp(name string) error {
-	_, counted := r.record.last[name]
+	if _, counted := r.record.last[name]; counted {
+		return nil
+	}
 	switch {
-	case !counted && len(r.record.last) >= r.Limits.MaxRequests:
+	case len(r.record.last) >= r.Limits.MaxRequests:
 		return refuse(nil, "over the limit of %d requests", r.Limits.MaxRequests)
-	case len(r.record.have) >= r.Limits.MaxPackages:
+	case len(r.record.sent) >= r.Limits.MaxPackages:
 		return r.tooMany()
 	case r.record.size >= r.mostBytes():
 		return r.tooBig()
@@ -239,13 +271,13 @@ func (r *run) usedUp(name string) error {
 }
 
 // fits refuses files that would go over a limit.
-func (r *run) fits(added []File) error {
-	size := r.record.size
+func (r *run) fits(files []File) error {
+	added, size := missing(files, r.record.sent), r.record.size
 	for _, file := range added {
 		size += file.Size
 	}
 	switch {
-	case len(r.record.have)+len(added) > r.Limits.MaxPackages:
+	case len(r.record.sent)+len(added) > r.Limits.MaxPackages:
 		return r.tooMany()
 	case size > r.mostBytes():
 		return r.tooBig()
@@ -265,6 +297,11 @@ func (r *run) check(ctx context.Context, name string) ([]File, error) {
 	if !bytes.Contains(r.names, []byte("\n"+name+"\n")) {
 		return nil, noName() // and it never left this computer
 	}
+	if _, counted := r.record.last[name]; !counted {
+		if err := r.note(name, "being checked", nil); err != nil {
+			return nil, err
+		}
+	}
 	before := time.Now().AddDate(0, 0, -r.Limits.MinAgeDays)
 	if err := r.lookUp(ctx, name, before); err != nil {
 		return nil, err
@@ -282,26 +319,30 @@ func (r *run) check(ctx context.Context, name string) ([]File, error) {
 		files = append(files, wheel.File)
 	}
 	// The sizes are not known yet, so this only counts
-	if err := r.fits(r.record.missing(files)); err != nil {
+	if err := r.fits(files); err != nil {
 		return nil, err
 	}
 	if err := r.askOSV(ctx, files); err != nil {
 		return nil, err
 	}
-	left := r.mostBytes() - r.record.size
+	// All sizes before the first download: a request that is too big must not fill our disk
 	for i, wheel := range wheels {
-		if there, ok := r.record.find(wheel.SHA256); ok {
+		if there, ok := find(r.record.have, wheel.SHA256); ok {
 			files[i] = there
-			continue
-		}
-		err := r.download(ctx, wheel.url, &files[i], left)
-		if errors.Is(err, errTooBig) {
-			return nil, r.tooBig()
-		}
-		if err != nil {
+		} else if files[i].Size, err = r.sizeOf(ctx, wheel.url); err != nil {
 			return nil, err
 		}
-		left -= files[i].Size
+	}
+	if err := r.fits(files); err != nil {
+		return nil, err
+	}
+	for i, wheel := range wheels {
+		if _, there := find(r.record.have, wheel.SHA256); there {
+			continue
+		}
+		if err := r.download(ctx, wheel.url, &files[i]); err != nil {
+			return nil, err
+		}
 	}
 	return files, nil
 }

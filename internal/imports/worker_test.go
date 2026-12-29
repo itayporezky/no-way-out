@@ -127,9 +127,9 @@ func TestRefuse(t *testing.T) {
 			if tries != max(1, test.tries) {
 				t.Errorf("final after %d tries", tries)
 			}
-			// Nothing is downloaded after the limit is reached
-			if wheels, _ := filepath.Glob(filepath.Join(s.worker.Cache, "wheels", "*")); name == "too big" && len(wheels) != 2 {
-				t.Errorf("%d files in the cache, want idna and requests", len(wheels))
+			// Nothing is downloaded if all of it is too big, or our disk would fill up
+			if wheels, _ := filepath.Glob(filepath.Join(s.worker.Cache, "wheels", "*")); name == "too big" && len(wheels) != 0 {
+				t.Errorf("%d files in the cache", len(wheels))
 			}
 			if refused := strings.HasPrefix(test.want, "refused"); refused != (len(s.bundles) == 0) {
 				t.Errorf("%d copies", len(s.bundles))
@@ -266,7 +266,7 @@ func TestFailedCopyAsksNobodyAgain(t *testing.T) {
 	s.write(t, missingPage("dirsearch"))
 	s.round(t, r)
 	asked, calls := len(s.asked), s.pipCalls()
-	for range 5 {
+	for range mostCopies - 2 {
 		s.round(t, r)
 	}
 	s.broken = nil
@@ -303,8 +303,8 @@ func TestLimits(t *testing.T) {
 	s.want(t, "dirsearch: imported: dirsearch 0.5.0 and 3 packages it needs", "old: refused: over the limit of 4 packages")
 }
 
-// The limit of the size counts what is in the lab, but not twice, and it also counts for a
-// package that had to wait.
+// The limit of the size counts a copy from its start, and not twice. So a package that has to
+// wait keeps its place.
 func TestSizeLimit(t *testing.T) {
 	s := newSetup(t, tools())
 	s.worker.Limits.MaxTotalMB = 1
@@ -317,7 +317,7 @@ func TestSizeLimit(t *testing.T) {
 	s.round(t, r)
 	s.broken = nil
 	// Now idna is first, because colorama has to wait
-	s.write(t, missingPage("idna")+missingPage("httpx"))
+	s.write(t, missingPage("idna")+missingPage("old"))
 	slow := r.waiting
 	r.waiting = nil
 	if err := errors.Join(r.look(t.Context()), r.answer(t.Context())); err != nil {
@@ -325,10 +325,13 @@ func TestSizeLimit(t *testing.T) {
 	}
 	r.waiting = slow
 	s.round(t, r)
+	s.write(t, missingPage("httpx"))
+	s.round(t, r)
 	s.want(t, "colorama: later: the copy did not arrive, trying again",
-		"idna: imported: idna 3.10 and 0 packages it needs",
-		"httpx: imported: httpx 0.28.1 and 1 packages it needs",
-		"colorama: refused: over the limit of 1 MB")
+		"idna: refused: over the limit of 1 MB",
+		"old: imported: old 1.0 and 0 packages it needs",
+		"colorama: imported: colorama 0.4.6 and 0 packages it needs",
+		"httpx: refused: over the limit of 1 MB")
 }
 
 func TestRestart(t *testing.T) {
@@ -443,7 +446,105 @@ func TestStoppedInTheMiddle(t *testing.T) {
 	if err := errors.Join(r.look(ctx), r.answer(ctx)); !errors.Is(err, stop) {
 		t.Errorf("got %v", err)
 	}
-	s.want(t) // no line, so it is done again
+	s.want(t) // no decision, so it is done again
+}
+
+// Somebody who took over the package server takes every byte of a copy and then says that
+// nothing arrived. That must not give the lab more than the limits.
+func TestFailedCopiesCount(t *testing.T) {
+	s := newSetup(t, tools())
+	s.worker.Limits.MaxPackages = 1
+	s.broken = errors.New("nothing arrived")
+	r := s.start(t)
+	s.write(t, missingPage("idna")+missingPage("colorama")+missingPage("old"))
+	for range 10 {
+		s.round(t, r)
+	}
+	if len(s.leaked) != 1 || s.copies != mostCopies {
+		t.Errorf("the lab got %d different files in %d copies", len(s.leaked), s.copies)
+	}
+	s.want(t, "idna: later: the copy did not arrive, trying again",
+		"colorama: refused: over the limit of 1 packages", "old: refused: over the limit of 1 packages",
+		"idna: refused: the copy did not arrive 5 times")
+}
+
+// Everything that others heard or got counts after a stop, but not twice: the package that
+// was stopped can still come in, also if its own files have reached the limit.
+func TestStopsCount(t *testing.T) {
+	s := newSetup(t, tools())
+	s.worker.Limits.MaxRequests, s.worker.Limits.MaxPackages = 1, 1
+	s.write(t, missingPage("old"))
+	stopped := func(ctx context.Context) {
+		t.Helper()
+		ctx, cancel := context.WithCancel(ctx)
+		r := s.start(t)
+		r.Place = func(context.Context, Bundle) error { cancel(); return errors.New("cut off") }
+		if err := errors.Join(r.look(ctx), r.answer(ctx)); !errors.Is(err, context.Canceled) {
+			t.Fatalf("got %v", err)
+		}
+		r.record.close()
+	}
+	stopped(t.Context())
+	stopped(t.Context())
+	s.worker.Place = s.Place
+
+	r := s.start(t)
+	if len(r.record.last) != 1 || len(r.record.sent) != 1 || len(r.record.have) != 0 {
+		t.Errorf("it remembers %+v", r.record)
+	}
+	s.write(t, missingPage("idna"))
+	s.asked = nil
+	s.round(t, r)
+	s.want(t, "old: imported: old 1.0 and 0 packages it needs", "idna: refused: over the limit of 1 requests")
+	if slices.ContainsFunc(s.asked, func(path string) bool { return strings.Contains(path, "idna") }) {
+		t.Errorf("one name too many went out: %v", s.asked)
+	}
+}
+
+// Names without end must not fill the terminal and imports.jsonl.
+func TestManyNamesOverTheLimit(t *testing.T) {
+	s := newSetup(t, tools())
+	s.worker.Limits.MaxRequests = 1
+	r := s.start(t)
+	s.write(t, missingPage("old"))
+	for i := range 1000 {
+		s.write(t, missingPage(fmt.Sprintf("name-%d", i)))
+	}
+	s.round(t, r)
+	s.want(t, "old: imported: old 1.0 and 0 packages it needs", "name-0: refused: over the limit of 1 requests")
+	if !slices.Equal(s.logged, []string{"999 more names over the limit of 1 requests"}) {
+		t.Errorf("logged %q", s.logged)
+	}
+}
+
+func TestCache(t *testing.T) {
+	s := newSetup(t, tools())
+	wheels := s.worker.wheels()
+	for i, name := range []string{"new", "older", "oldest"} {
+		path, at := filepath.Join(wheels, name), time.Now().Add(-time.Duration(i)*time.Hour)
+		if err := errors.Join(os.WriteFile(path, make([]byte, 100), 0o600), os.Chtimes(path, at, at)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.worker.trim(200); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(wheels, "*")); len(left) != 2 || filepath.Base(left[1]) != "older" {
+		t.Errorf("left are %v", left)
+	}
+
+	// A file that goes away while its copy has to wait comes from PyPI again
+	r := s.start(t)
+	s.broken = errors.New("cut off")
+	s.write(t, missingPage("old"))
+	s.round(t, r)
+	s.broken = nil
+	if err := s.worker.trim(0); err != nil {
+		t.Fatal(err)
+	}
+	s.round(t, r)
+	s.round(t, r)
+	s.want(t, "old: later: the copy did not arrive, trying again", "old: imported: old 1.0 and 0 packages it needs")
 }
 
 func TestNames(t *testing.T) {

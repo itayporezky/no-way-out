@@ -57,7 +57,8 @@ type Decision struct {
 	Result  Result    `json:"result"`
 	Reason  string    `json:"reason"`  // short, and the AI may see it
 	Seconds int       `json:"seconds"` // since the Worker saw the request, with all waiting
-	// Files is what the request needs, also what was already there. Only if Imported.
+	// Files is what the request needs, also what was already there. It is in the line for the
+	// start of a copy, and in the one that says Imported.
 	Files []File `json:"files,omitempty"`
 }
 
@@ -92,6 +93,6 @@ type Worker struct {
 	// Place copies a bundle into the lab. If it fails, pip still sees no half package.
 	Place func(context.Context, Bundle) error
 
-	Decided func(Decision) // called after every new line of imports.jsonl
+	Decided func(Decision) // called for every new decision, after it is written down
 	Log     func(format string, args ...any)
 }

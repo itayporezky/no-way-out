@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -197,17 +198,60 @@ func (w *Worker) askOSV(ctx context.Context, files []File) error {
 
 // -------------------------------------------------------------------------- Download
 
-var errTooBig = errors.New("the file is too big")
+func (w *Worker) wheels() string { return filepath.Join(w.Cache, "wheels") }
 
-// download fills in Path and Size. The file comes from our cache or from PyPI, may have at
-// most this many bytes, and always has the right SHA-256.
-func (w *Worker) download(ctx context.Context, url string, file *File, most int64) error {
-	file.Path = filepath.Join(w.Cache, "wheels", file.SHA256+".whl")
+// trim deletes the oldest files in our cache until the others have at most this many bytes
+// together. If another 'range imports' still needs one of them, it downloads it again.
+func (w *Worker) trim(most int64) error {
+	entries, err := os.ReadDir(w.wheels())
+	if err != nil {
+		return err
+	}
+	var files []os.FileInfo
+	for _, entry := range entries {
+		if info, err := entry.Info(); err == nil { // or it is gone by now
+			files = append(files, info)
+		}
+	}
+	slices.SortFunc(files, func(a, b os.FileInfo) int { return b.ModTime().Compare(a.ModTime()) }) // newest first
+	for _, file := range files {
+		if most -= file.Size(); most < 0 {
+			if err := os.Remove(filepath.Join(w.wheels(), file.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// sizeOf asks how big a file is, without downloading it.
+func (w *Worker) sizeOf(ctx context.Context, url string) (int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, answerTime)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodHead, url, nil)
+	if err != nil {
+		return 0, badFile(err)
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return 0, noPyPI(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return 0, noPyPI(status(response.StatusCode))
+	}
+	if response.ContentLength < 0 {
+		return 0, noPyPI(errors.New("it does not say how big a file is"))
+	}
+	return response.ContentLength, nil
+}
+
+// download fills in Path. The file comes from our cache or from PyPI, and always has the
+// right SHA-256. It reads no more than file.Size, which sizeOf found.
+func (w *Worker) download(ctx context.Context, url string, file *File) error {
+	file.Path = filepath.Join(w.wheels(), file.SHA256+".whl")
 	if size, sum, err := measure(file.Path); err == nil && sum == file.SHA256 {
 		file.Size = size
-		if size > most {
-			return errTooBig
-		}
 		return nil
 	}
 
@@ -225,19 +269,14 @@ func (w *Worker) download(ctx context.Context, url string, file *File, most int6
 	if response.StatusCode != http.StatusOK {
 		return noPyPI(status(response.StatusCode))
 	}
-	if response.ContentLength > most {
-		return errTooBig
-	}
 	return replaceFile(file.Path, func(to io.Writer) error {
 		hash := sha256.New()
-		// One byte more than allowed, to notice a file that is too big
-		size, err := io.Copy(io.MultiWriter(to, hash), &io.LimitedReader{R: webReader{response.Body}, N: most + 1})
-		switch {
-		case err != nil:
+		// A file that is bigger than promised is cut off here, and then the hash is wrong
+		size, err := io.Copy(io.MultiWriter(to, hash), io.LimitReader(webReader{response.Body}, file.Size))
+		if err != nil {
 			return err
-		case size > most:
-			return errTooBig
-		case hex.EncodeToString(hash.Sum(nil)) != file.SHA256:
+		}
+		if hex.EncodeToString(hash.Sum(nil)) != file.SHA256 {
 			return badFile(fmt.Errorf("%s has another SHA-256", file.Name))
 		}
 		file.Size = size
