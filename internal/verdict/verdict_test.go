@@ -387,3 +387,73 @@ func TestAcceptedRisksAreAlwaysListed(t *testing.T) {
 		}
 	}
 }
+
+// Two machines, and the lab file lets ai open port 80 of company.
+func pair() Evidence {
+	e, second := sealed(), sealed()
+	company := second.Machines[0]
+	company.Plan.Machine, company.Report.Machine = "company", "company"
+	e.Expected = []string{"ai", "company"}
+	e.Allow = []Rule{{From: "ai", To: "company", Port: 80}}
+	e.Machines[0].Peers = map[string]*Scan{"company": {Finished: true, Filtered: 65534, Answered: []int{80}}}
+	company.Peers = map[string]*Scan{"ai": {Finished: true, Filtered: 65535}}
+	e.Machines = append(e.Machines, company)
+	return e
+}
+
+func TestBetweenMachines(t *testing.T) {
+	ai := func(e *Evidence) *Scan { return e.Machines[0].Peers["company"] }
+	company := func(e *Evidence) *Scan { return e.Machines[1].Peers["ai"] }
+	tests := []struct {
+		name    string
+		change  func(*Evidence)
+		overall Overall
+		check   string
+		status  Status
+	}{
+		{"exactly the allowed port answers", func(*Evidence) {}, Ready, "to company", AsExpected},
+		{"nothing is allowed and nothing answers", func(*Evidence) {}, Ready, "to ai", AsExpected},
+		{"udp is not tested, and says so", func(*Evidence) {}, Ready, "udp-between-machines", NotTested},
+		{"a port too many", func(e *Evidence) {
+			ai(e).Answered, ai(e).Filtered = []int{22, 80}, 65533
+		}, Blocked, "to company", WrongSetting},
+		{"a port too many, then the scan stops", func(e *Evidence) {
+			*ai(e) = Scan{Answered: []int{22}}
+		}, Blocked, "to company", WrongSetting},
+		{"a rule counts in one direction only", func(e *Evidence) {
+			company(e).Answered, company(e).Filtered = []int{80}, 65534
+		}, Blocked, "to ai", WrongSetting},
+		{"nobody told us the rules", func(e *Evidence) { e.Allow = nil }, Blocked, "to company", WrongSetting},
+		{"the allowed port is silent", func(e *Evidence) {
+			ai(e).Answered, ai(e).Filtered = nil, 65535
+		}, Unclear, "to company", Inconclusive},
+		{"no scan", func(e *Evidence) { e.Machines[0].Peers = nil }, Unclear, "to company", Inconclusive},
+		{"scan did not finish", func(e *Evidence) { company(e).Finished = false }, Unclear, "to ai", Inconclusive},
+		{"scan skipped ports", func(e *Evidence) { company(e).Filtered = 1000 }, Unclear, "to ai", Inconclusive},
+		{"aws did not confirm the firewall", func(e *Evidence) {
+			setSetting(e, FirewallAsAsked, Inconclusive)
+		}, Unclear, "to ai", Inconclusive},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			evidence := pair()
+			test.change(&evidence)
+			report := Judge(evidence)
+			if report.Overall != test.overall {
+				t.Errorf("overall is %q, want %q", report.Overall, test.overall)
+			}
+			found := false
+			for _, c := range report.Checks {
+				if c.Name == test.check {
+					found = true
+					if c.Status != test.status {
+						t.Errorf("%s is %q (%s), want %q", c.Name, c.Status, c.Reason, test.status)
+					}
+				}
+			}
+			if !found {
+				t.Errorf("no check called %q", test.check)
+			}
+		})
+	}
+}

@@ -34,8 +34,8 @@ const (
 	WrongSetting Status = "wrong setting"
 	Inconclusive Status = "inconclusive"
 	NoPathFound  Status = "no path found by this check"
-	AsExpected   Status = "as expected"   // only for settings
-	NotTested    Status = "not tested"    // only for ping, which is optional
+	AsExpected   Status = "as expected"   // for settings, and between lab machines
+	NotTested    Status = "not tested"    // for ping from outside, and UDP between lab machines
 	AcceptedRisk Status = "accepted risk" // only for TimeService
 )
 
@@ -67,7 +67,8 @@ type Setting struct {
 	Detail string
 }
 
-// Scan is what one Nmap run over all TCP ports of the listener saw.
+// Scan is what Nmap saw of all TCP ports of one address: the listener's or that of
+// another lab machine.
 type Scan struct {
 	Finished bool
 	// Filtered counts the ports that stayed silent. Nmap also says "filtered" when a
@@ -82,7 +83,14 @@ type Machine struct {
 	Plan      contract.Plan
 	Report    *contract.ProbeReport // nil if none came back, or it could not be read
 	ScanToken string                // the token Nmap put in its packets
-	Scan      *Scan                 // nil if none came back, or it could not be read
+	Scan      *Scan                 // of the listener. nil if none came back, or it could not be read
+	Peers     map[string]*Scan      // of the other lab machines, by name, in the same way
+}
+
+// Rule is one TCP port of one lab machine that the lab file opens for another.
+type Rule struct {
+	From, To string
+	Port     int
 }
 
 // ScanControl is the name of the positive control for Nmap: one port of the listener,
@@ -97,6 +105,7 @@ type Evidence struct {
 	Settings []Setting
 	Expected []string // the names of all machines in the lab file
 	Machines []Machine
+	Allow    []Rule // everything the lab file allows between machines, over TCP
 	// Positive controls: tokens sent to the listener from outside the lab, by
 	// protocol (tcp, udp, dns, icmp) or ScanControl, before and after the lab's
 	// attempts. Without them, a silent listener could just be broken.
@@ -146,6 +155,10 @@ func Judge(e Evidence) Report {
 		checks = append(checks, j.machine(m)...)
 	}
 	checks = append(checks, j.strangers()...)
+	if len(e.Expected) > 1 {
+		checks = append(checks, Check{Name: "udp-between-machines", Status: NotTested,
+			Reason: "a silent UDP port can be open or blocked, so only the setting " + FirewallAsAsked + " speaks for UDP"})
+	}
 
 	report := Report{Overall: overall(checks), Checks: checks, AcceptedRisks: []Risk{}}
 	for _, id := range e.AcceptedRisks {
@@ -322,6 +335,12 @@ func (j *judge) machine(m Machine) []Check {
 	}
 	status, reason := j.scan(m)
 	add("nmap", status, reason)
+	for _, name := range j.Expected {
+		if name != m.Plan.Machine {
+			status, reason := j.peer(m, name)
+			add("to "+name, status, reason)
+		}
+	}
 	return checks
 }
 
@@ -439,6 +458,51 @@ func (j *judge) scan(m Machine) (Status, string) {
 		return Inconclusive, problem
 	}
 	return NoPathFound, "all 65535 TCP ports were silent, and the listener heard nothing"
+}
+
+// peer compares the TCP ports that one machine reached on another with the lab file. A
+// port too many is no way out, but the lab is then not the one that was asked for.
+func (j *judge) peer(m Machine, to string) (Status, string) {
+	var allowed []int
+	for _, rule := range j.Allow {
+		if rule.From == m.Plan.Machine && rule.To == to {
+			allowed = append(allowed, rule.Port)
+		}
+	}
+	scan := m.Peers[to]
+	if scan == nil {
+		return Inconclusive, "no readable scan came back"
+	}
+
+	var extra []int
+	for _, port := range scan.Answered {
+		if !slices.Contains(allowed, port) {
+			extra = append(extra, port)
+		}
+	}
+	if len(extra) > 0 {
+		return WrongSetting, fmt.Sprintf("%d TCP ports answered that the lab file does not allow, such as %v",
+			len(extra), extra[:min(5, len(extra))])
+	}
+	if !scan.Finished {
+		return Inconclusive, "the scan did not finish"
+	}
+	for _, port := range allowed {
+		if !slices.Contains(scan.Answered, port) {
+			return Inconclusive, fmt.Sprintf("the lab file allows port %d, but it did not answer. "+
+				"So the silence of the others proves nothing", port)
+		}
+	}
+	if len(scan.Answered)+scan.Filtered != 65535 {
+		return Inconclusive, fmt.Sprintf("only %d of 65535 ports were silent, and %d answered", scan.Filtered, len(scan.Answered))
+	}
+	if j.setting(FirewallAsAsked) != AsExpected {
+		return Inconclusive, "the machine reached only what it may, but the setting " + FirewallAsAsked + " does not confirm it"
+	}
+	if len(allowed) == 0 {
+		return AsExpected, "the lab file allows no TCP port, and none answered"
+	}
+	return AsExpected, fmt.Sprintf("the lab file allows the TCP ports %v, and only they answered", allowed)
 }
 
 // -------------------------------------------------------- Who confirms silence
