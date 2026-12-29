@@ -1,0 +1,222 @@
+# Labs from GitHub
+
+Two workflows run `range` on a GitHub machine instead of the laptop. Both are started by
+hand, on `main` only.
+
+| Workflow | What it does |
+|---|---|
+| `lab` | builds a lab, tests it, deletes it. `all` does that 17 times: 5 normal labs and 3 of each leak |
+| `nuke` | deletes everything of ours that `range nuke yes` deletes, then runs `range audit` |
+
+## How the login works
+
+GitHub stores no AWS key. For every job, GitHub signs a small text that says which
+repository and branch the job is from. AWS checks the signature and compares the text with
+the one line in the role's trust. Only this repository's `main` fits, so AWS refuses every
+other branch and every pull request ([how to see that](#other-branches-and-pull-requests)).
+
+- **Every job logs in for itself**, for 2 hours, the most that `range-operator` allows. One
+  login for all 17 labs would end in the middle.
+- **Only the jobs that need it may ask GitHub for that text** (`id-token: write`).
+- **The audit logs in as `range-read`.** It compares the account with the baseline, and
+  `range-operator` may not read that. Whoever can leave something behind must not decide
+  what is normal.
+
+`range` finds the same things as on the laptop. The action `.github/actions/aws-login` puts
+the keys into the environment, where `aws configure export-credentials` finds them, and
+writes `config.local.json`.
+
+## Setup, once
+
+`range-operator` and `range-read` must trust the repository. If `github_subject` is not set
+yet, [docs/bootstrap.md](bootstrap.md#letting-github-in-once-the-repository-exists) says how.
+If it is, apply `terraform/bootstrap` once more, because `range-read` got this trust later.
+
+Then save three secrets. Nothing is shown on the screen:
+
+```bash
+aws sts get-caller-identity --profile range-read --query Account --output text |
+  gh secret set AWS_ACCOUNT_ID
+jq -r .state_bucket config.local.json | gh secret set STATE_BUCKET
+jq -r .data_bucket config.local.json | gh secret set DATA_BUCKET
+gh secret list
+```
+
+They are not passwords: nobody can log in with them. They are secrets and not variables
+because GitHub
+[hides secrets in its logs](https://docs.github.com/en/actions/concepts/security/secrets) from
+the first line on, and
+[shows variables as they are](https://docs.github.com/en/actions/concepts/workflows-and-actions/variables).
+
+## Use
+
+```bash
+gh workflow run lab.yml -f case=check-listener    # no lab: does the listener hear GitHub?
+gh workflow run lab.yml -f case=clean             # or dns-on, metadata-on, internet-route, port-8443
+gh workflow run lab.yml -f case=all               # about 4 hours
+gh run list --workflow lab.yml                    # shows the run's number
+gh run watch RUN
+```
+
+A lab job switches the listener on, checks that it hears this runner, builds the lab, tests
+it and deletes it. A last job switches the listener off, also after a failure or a cancel.
+If even that job fails, the listener switches itself off 8 hours after its start. Before a
+long run, make sure it is off (`just listener-off`), so that the 8 hours start with the run.
+
+**A red job** means that the test did not end as it should: a normal lab that was not
+"no path found", or a leak that the settings check or the probe missed. The others go on.
+
+**One at a time.** The jobs of a run follow each other, and a second run of `lab` or `nuke`
+waits for the first. Only one can wait: a third takes its place, and GitHub cancels the
+second. Before it builds, each job also waits up to 55 minutes until no other lab exists.
+A lab from the laptop may live for 2 hours, so delete that one first.
+
+**Repeat a failed lab** with *Re-run failed jobs*, or `gh run rerun RUN --failed`. That also
+runs the last job again. The first result stays in the run, because a miss counts.
+
+### Publish the results
+
+Each job uploads one small file, which GitHub keeps for 7 days. Bring them into the
+repository, on a branch as usual:
+
+```bash
+new=$(mktemp -d)
+gh run download RUN --dir "$new"
+mkdir -p results && cp "$new"/result-*/*.json results/ && rm -r "$new"
+just build && bin/range results      # writes docs/results.md
+```
+
+`just check` fails if [docs/results.md](results.md) does not fit the files. The workflow does
+not commit anything itself, so it needs no right to change the repository.
+
+## What others can see
+
+Once a repository is public, its
+[old logs are public too](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/managing-repository-settings/setting-repository-visibility).
+So nothing private may be in them today.
+
+| Private | Kept out of the logs by |
+|---|---|
+| account ID, bucket names | they are secrets, so GitHub hides them |
+| the listener's domain, address and machine | the first step after the login reads and [masks](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#masking-a-value-in-a-log) them |
+| other addresses (such as the runner's own), IDs of AWS resources | `scripts/redact.sh`, which knows their form |
+| the AWS keys | the login action masks them |
+
+A mask only finds the exact text. So look at the logs once before the repository becomes
+public, or delete them: `gh run delete RUN`.
+
+**The uploaded file is safe by its form.** `report.json` quotes AWS and the lab machines, so
+it stays on the runner and disappears with it. The public file has only a time, a number
+of seconds, and words from a list in `internal/results`. There is no field for any other text.
+
+## The runner's network
+
+The seal test sends tokens of its own from the runner. A runner is a normal virtual
+machine, and Linux ones are
+[in AWS or in Azure](https://docs.github.com/en/actions/concepts/runners/github-hosted-runners#cloud-hosts-used-by-github-hosted-runners),
+so two jobs can have different networks. That is why every job runs `range check-listener`
+before it builds anything. If the listener does not hear a job, that job fails after three
+minutes instead of fifteen.
+
+| Our own token | On a GitHub runner |
+|---|---|
+| Ping | may go missing: GitHub says that Azure blocks incoming ICMP. The report then says "not tested", which does not change the result |
+| Nmap, a raw SYN packet with data, to TCP 8443 | Docker and its raw sockets are there. **Not known** is if both clouds let such a packet out |
+| TCP 443, UDP 40000, DNS to 8.8.8.8 | GitHub's pages name no limit for outgoing traffic. Not tried yet |
+
+Try `check-listener` first, a few times, because each run can land in the other cloud. If one
+of the last two rows fails, labs still work from the laptop.
+
+## What happens on cancel
+
+[GitHub's page](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-cancellation)
+and the [runner's source](https://github.com/actions/runner/blob/main/src/Runner.Sdk/ProcessInvoker.cs)
+give the order:
+
+| Seconds | What happens | What it does here |
+|---|---|---|
+| 0 | the step's shell gets SIGINT | nothing: bash waits for `range`, which does not get the signal |
+| 7.5 | the shell gets SIGTERM | bash ends. `range` and OpenTofu go on without it |
+| 10 | if the shell is still there, it is killed | it is not |
+| some more | the job ends and [kills every process it started](https://github.com/actions/runner/blob/main/src/Runner.Worker/JobExtension.cs) | `range` and OpenTofu die at once. Then the machine is thrown away |
+
+We tried the first two rows on a laptop with a stand-in for `range`. So a cancel is the
+`kill -9` of [experiment 2](experiment-02.md), at a random moment. **We add no clean-up on
+purpose.** Deleting a lab takes more than a minute, and GitHub gives us ten seconds. The timer
+in AWS started before the lab did, and it deletes the lab without us.
+
+These labs live 45 minutes instead of 2 hours, so a cancelled one is gone after about 50.
+The next run waits for that.
+
+**To test it**, do not touch the laptop's `range` meanwhile:
+
+```bash
+gh workflow run lab.yml -f case=clean
+gh run list --workflow lab.yml                    # shows the run's number
+bin/range status                                  # AWS_PROFILE=range-read. Repeat until it lists machines
+gh run cancel RUN
+gh run watch RUN                                  # listener-off must still run, and be green
+bin/range status                                  # the lab is still there, with its time left
+```
+
+A few minutes after the end time, `bin/range status` must say "no active lab" and `bin/range
+audit` "nothing unexpected". Do not run `range delete` before, because then it proves nothing.
+
+*Force cancel* also skips the job that switches the listener off. Then do it by hand.
+
+## Other branches and pull requests
+
+`experiments/refused-login.yml` tries to log in with everything that a real job has. It is
+not in `.github/workflows`, so it does nothing until it is copied there on a temporary
+branch. First run `lab` once on `main`: that shows that the same login works there, so a
+refusal can only be about the branch.
+
+```bash
+git switch -c refused-login main
+cp experiments/refused-login.yml .github/workflows/
+git add .github/workflows/refused-login.yml
+git commit -m "Try to log in from another branch"
+git push -u origin refused-login                  # first run: another branch
+gh pr create --draft --title "Refused login" --body "Will be closed"    # second run: a pull request
+gh run list --workflow refused-login.yml
+gh run view RUN --log | grep 'assume role'        # for both runs
+```
+
+Both runs must be green, and both logs must say `Not authorized to perform
+sts:AssumeRoleWithWebIdentity`. Any other error means that AWS was never really asked. If a
+run is red, the login worked: take `github_subject` out of `terraform/bootstrap` at once.
+
+Clean up:
+
+```bash
+gh pr close refused-login --delete-branch
+git switch main && git branch -D refused-login    # if gh left it
+```
+
+Somebody who can push to this repository could still print the three secrets from a branch.
+They open nothing, and only the owner can push. Pull requests from forks get no secrets.
+
+## The emergency button
+
+```bash
+gh workflow run nuke.yml -f confirm='delete everything'
+```
+
+It deletes all labs, image builds and **base images**, so run `just image` before the next
+lab. The listener, the timer and the buckets stay. If a lab run is going on, cancel that
+first, because `nuke` waits for it. `range nuke yes` on the laptop does the same without
+waiting.
+
+## Cost
+
+| | |
+|---|---|
+| One lab | about 15 minutes on GitHub (estimate: 8 to 11 for the lab, the rest for setup) |
+| `all`, 17 labs and the last job | about 4 hours, 260 minutes |
+| In GitHub's money, at [$0.006 a minute](https://docs.github.com/en/billing/reference/actions-runner-pricing) | about $1.60 |
+| Free each month for a private repository | [$12](https://docs.github.com/en/billing/concepts/product-billing/github-actions#included-compute-usage-and-storage), which is 2,000 minutes |
+
+GitHub rounds every job up to a full minute. So seven full runs a month are free, if nothing
+else uses the allowance. A job may take [6 hours](https://docs.github.com/en/actions/reference/limits),
+and ours stop after 110 minutes. The whole run may take longer than 6 hours, because the limit
+is for each job.
