@@ -33,12 +33,35 @@ func (s steps) StartTimer(ctx context.Context, lab lifecycle.Lab) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.sfn.StartExecution(ctx, &sfn.StartExecutionInput{
+	started, err := s.sfn.StartExecution(ctx, &sfn.StartExecutionInput{
 		StateMachineArn: aws.String(fmt.Sprintf("arn:aws:states:%s:%s:stateMachine:%s", region, s.account, timerName)),
 		Name:            &lab.ID, // so that StopTimer can find it by the lab's name
 		Input:           aws.String(string(input)),
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	return s.timerRuns(ctx, started.ExecutionArn)
+}
+
+// timerRuns looks at the timer itself. A state machine that cannot use its input
+// accepts the start and then fails at once, without an alert.
+func (s steps) timerRuns(ctx context.Context, arn *string) error {
+	for try := 1; ; try++ {
+		timer, err := s.sfn.DescribeExecution(ctx, &sfn.DescribeExecutionInput{ExecutionArn: arn})
+		var unknown *types.ExecutionDoesNotExist
+		if errors.As(err, &unknown) && try < 5 {
+			time.Sleep(time.Second) // AWS may need a moment to show a new one
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("see if it runs: %w", err)
+		}
+		if timer.Status != types.ExecutionStatusRunning {
+			return fmt.Errorf("it started, but is now %s", timer.Status)
+		}
+		return nil
+	}
 }
 
 func (s steps) StopTimer(ctx context.Context, labID string) error {
