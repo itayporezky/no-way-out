@@ -8,7 +8,6 @@ import (
 	"log"
 	"net"
 	"net/netip"
-	"time"
 )
 
 // File is where the arrivals are kept. It is fixed, so that the login that may only
@@ -37,7 +36,6 @@ func Serve(zone string, address netip.Addr) error {
 		}
 		go func() { failed <- hear(conn, protocol, arrivals) }()
 	}
-	go func() { failed <- watchLosses(arrivals) }()
 
 	// A few ports also give real answers, so that a sender can tell that it got out.
 	names := nameServer{zone: zone, address: address}
@@ -88,24 +86,4 @@ func portOf(protocol string, packet []byte) int {
 		return 0
 	}
 	return int(packet[2])<<8 | int(packet[3])
-}
-
-// watchLosses notes when the kernel threw packets away because they came in faster
-// than we read them. One of them could have held a token. The control side waits
-// longer than this interval before it reads the arrivals.
-func watchLosses(arrivals *store) error {
-	before := 0
-	for range time.Tick(5 * time.Second) {
-		now, err := lostPackets("/proc/self/net/raw")
-		if err != nil {
-			return err
-		}
-		if now != before {
-			if err := arrivals.noteLoss(); err != nil {
-				return err
-			}
-			before = now
-		}
-	}
-	return nil
 }

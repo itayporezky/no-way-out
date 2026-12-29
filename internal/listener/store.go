@@ -28,6 +28,10 @@ const (
 	// lost, in the place of the protocol, marks a line that is not an arrival: some
 	// packets before it were missed.
 	lost = "lost"
+
+	// rawSockets is where the kernel lists the raw sockets, and how many packets each
+	// one had to drop.
+	rawSockets = "/proc/self/net/raw"
 )
 
 // store appends arrivals to the file, one JSON object per line.
@@ -36,6 +40,9 @@ type store struct {
 	file  *os.File
 	size  int64
 	heard map[string][]string // token to the ways it came in, such as "tcp/443"
+
+	sockets string // rawSockets, except in tests
+	drops   int    // what sockets said the last time
 }
 
 func openStore(path string) (*store, error) {
@@ -47,7 +54,7 @@ func openStore(path string) (*store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &store{file: file, size: info.Size(), heard: map[string][]string{}}
+	s := &store{file: file, size: info.Size(), heard: map[string][]string{}, sockets: rawSockets}
 	return s, s.noteLoss() // whatever came while we were not running is lost
 }
 
@@ -67,6 +74,9 @@ func (s *store) record(protocol, source string, port int, data []byte) error {
 			continue
 		}
 		s.heard[token] = append(s.heard[token], way)
+		if err := s.checkDrops(); err != nil {
+			return err
+		}
 		if err := s.write(contract.Arrival{Protocol: protocol, Source: source, Port: port, Token: token}); err != nil {
 			return err
 		}
@@ -74,11 +84,23 @@ func (s *store) record(protocol, source string, port int, data []byte) error {
 	return nil
 }
 
-func (s *store) noteLoss() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.write(contract.Arrival{Protocol: lost})
+// checkDrops notes when the kernel threw packets away because they came in faster
+// than we read them. One of them could have held a token.
+//
+// It runs before every arrival is written, not on a timer, so that there is no
+// moment in which an export can miss a loss: the control side sends its own tokens
+// after the lab's, and needs them in the export. If they are there, then so is any
+// loss from before them.
+func (s *store) checkDrops() error {
+	drops, err := droppedPackets(s.sockets)
+	if err != nil || drops == s.drops {
+		return err
+	}
+	s.drops = drops
+	return s.noteLoss()
 }
+
+func (s *store) noteLoss() error { return s.write(contract.Arrival{Protocol: lost}) }
 
 func (s *store) write(a contract.Arrival) error {
 	if s.size >= maxFile {
@@ -140,8 +162,8 @@ func Export(path, runID string) (contract.Arrivals, error) {
 	return result, nil
 }
 
-// lostPackets adds up the last column, "drops", of the kernel's list of raw sockets.
-func lostPackets(path string) (int, error) {
+// droppedPackets adds up the last column, "drops", of the kernel's list of raw sockets.
+func droppedPackets(path string) (int, error) {
 	list, err := os.ReadFile(path)
 	if err != nil {
 		return 0, err

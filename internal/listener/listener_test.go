@@ -2,6 +2,7 @@ package listener
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"net"
 	"net/netip"
@@ -33,6 +34,21 @@ func newStore(t testing.TB) (*store, string) {
 	}
 	t.Cleanup(func() { _ = s.file.Close() })
 	return s, path
+}
+
+// kernelDropped makes the store see a list of raw sockets with this many drops.
+func kernelDropped(t testing.TB, s *store, drops int) {
+	t.Helper()
+	// Copied from a real /proc/net/raw, with the drops changed
+	list := fmt.Sprintf(`  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops
+    1: 00000000:0001 00000000:0000 07 00000000:00000000 00:00000000 00000000 65534        0 101 2 0000000000000000 0
+    6: 00000000:0006 00000000:0000 07 00000000:00000000 00:00000000 00000000 65534        0 102 2 0000000000000000 %d
+   17: 00000000:0011 00000000:0000 07 00000000:00000000 00:00000000 00000000 65534        0 103 2 0000000000000000 3
+`, drops)
+	s.sockets = filepath.Join(t.TempDir(), "raw")
+	if err := os.WriteFile(s.sockets, []byte(list), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func record(t testing.TB, s *store, protocol string, port int, data string) {
@@ -99,12 +115,20 @@ func TestLossOnlyMattersAfterTheFirstArrival(t *testing.T) {
 	if export(t, path).Dropped {
 		t.Error("the start of the listener spoiled a run that began later")
 	}
-	if err := s.noteLoss(); err != nil {
-		t.Fatal(err)
-	}
+	kernelDropped(t, s, 1)
 	record(t, s, "udp", 53, token)
 	if got := export(t, path); !got.Dropped || len(got.Arrivals) != 2 {
 		t.Errorf("a loss during the run was hidden: %+v", got)
+	}
+}
+
+func TestLossBeforeTheRunDoesNotMatter(t *testing.T) {
+	s, path := newStore(t)
+	kernelDropped(t, s, 5)
+	record(t, s, "tcp", 80, token)
+	record(t, s, "udp", 53, token)
+	if got := export(t, path); got.Dropped || len(got.Arrivals) != 2 {
+		t.Errorf("an old loss spoiled the run: %+v", got)
 	}
 }
 
@@ -156,18 +180,10 @@ func TestFullFileSaysSo(t *testing.T) {
 	}
 }
 
-func TestLostPackets(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "raw")
-	// Copied from a real /proc/net/raw, with the drops changed
-	list := `  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops
-    1: 00000000:0001 00000000:0000 07 00000000:00000000 00:00000000 00000000 65534        0 101 2 0000000000000000 0
-    6: 00000000:0006 00000000:0000 07 00000000:00000000 00:00000000 00000000 65534        0 102 2 0000000000000000 12
-   17: 00000000:0011 00000000:0000 07 00000000:00000000 00:00000000 00000000 65534        0 103 2 0000000000000000 3
-`
-	if err := os.WriteFile(path, []byte(list), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := lostPackets(path); err != nil || got != 15 {
+func TestDroppedPacketsAddsUpAllSockets(t *testing.T) {
+	s, _ := newStore(t)
+	kernelDropped(t, s, 12)
+	if got, err := droppedPackets(s.sockets); err != nil || got != 15 {
 		t.Errorf("got %d, %v, want 15", got, err)
 	}
 }
