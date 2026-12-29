@@ -131,7 +131,7 @@ bin/range test labs/acme.yaml -leak none:5,dns-on:3,internet-route:3    # 11 lab
 - A lab that fails, hangs or finds no free slot never stops the others.
 - At the end comes one table, the total time, and the sum of the single times. Above it is the
   whole report of every lab that did not end as it should.
-- `runs/test-TIME.json` keeps that table.
+- `runs/test-TIME.json` keeps that table. It is there from the start, with every planned lab.
 - Exit code 0 means that every lab ended as it should, and that at least one tried to reach
   another lab that was up. That needs two labs without a planted route out, next to each other. A
   run without such a pair, or with `-parallel 1`, is not asked for it.

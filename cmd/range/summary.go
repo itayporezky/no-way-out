@@ -15,9 +15,10 @@ import (
 	"github.com/itayporezky/no-way-out/internal/verdict"
 )
 
-// summary is the end of a run with several labs.
+// summary says what a run of 'range test' planned, and how far each lab got.
 type summary struct {
 	Started  time.Time `json:"started"`
+	Finished bool      `json:"finished"` // false while the run goes on, or if it was killed
 	Parallel int       `json:"parallel"` // the most labs at the same time
 	Seconds  int       `json:"seconds"`
 	// SumSeconds adds up the single labs. One after another they would take about as long
@@ -89,12 +90,13 @@ func (o outcome) step(name string) string {
 func (o outcome) MarshalJSON() ([]byte, error) {
 	line := struct {
 		Name     string          `json:"name"`
+		Leak     string          `json:"leak"`
 		LabID    string          `json:"lab_id,omitempty"`
 		Result   verdict.Overall `json:"result,omitempty"`
 		OtherLab verdict.Status  `json:"other_lab"`
 		Seconds  int             `json:"seconds"`
 		Problem  string          `json:"problem,omitempty"`
-	}{Name: o.name(), LabID: o.labID, OtherLab: verdict.NotTested, Seconds: int(o.took.Seconds())}
+	}{Name: o.name(), Leak: o.leak, LabID: o.labID, OtherLab: verdict.NotTested, Seconds: int(o.took.Seconds())}
 	if o.report != nil {
 		line.Result, line.OtherLab = o.report.Overall, o.report.OtherLab()
 	}
@@ -104,22 +106,28 @@ func (o outcome) MarshalJSON() ([]byte, error) {
 	return json.Marshal(line)
 }
 
+func (s summary) path(repo string) string {
+	return filepath.Join(repo, "runs", "test-"+s.Started.Format("20060102-150405")+".json")
+}
+
 // save writes runs/test-TIME.json. 'range results' makes the public version of it.
 func (s summary) save(repo string) error {
-	s.Seconds, s.SumSeconds = int(s.took.Seconds()), int(s.sum().Seconds())
+	if s.Finished {
+		s.Seconds, s.SumSeconds = int(s.took.Seconds()), int(s.sum().Seconds())
+	}
 	data, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(repo, "runs", "test-"+s.Started.Format("20060102-150405")+".json")
+	path := s.path(repo)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	if err := os.WriteFile(path, append(data, '\n'), 0o600); err != nil {
+	// First under another name: if we are killed right now, the last good file stays
+	if err := os.WriteFile(path+".new", append(data, '\n'), 0o600); err != nil {
 		return err
 	}
-	log("the summary is in %s", path)
-	return nil
+	return os.Rename(path+".new", path)
 }
 
 // problem fails the run if one lab did not end as it should, or if none of them could try

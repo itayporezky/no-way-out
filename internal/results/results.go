@@ -168,13 +168,18 @@ func isListener(c verdict.Check) bool {
 	return strings.HasPrefix(c.Reason, "the listener") || strings.HasSuffix(c.Reason, "the listener heard nothing")
 }
 
-// Together is what we publish of one run with several labs at the same time: only numbers.
+// Together is what we publish of one 'range test' and all its labs: only numbers, and the
+// names of leaks.
 type Together struct {
 	Started  time.Time `json:"started"`
-	Labs     int       `json:"labs"`
+	Finished bool      `json:"finished"` // false if it was killed. Then the two times are 0
+	Labs     int       `json:"labs"`     // that were asked for
 	Good     int       `json:"good"`     // labs that ended as they should
-	Parallel int       `json:"parallel"` // the most labs at the same time
-	Seconds  int       `json:"seconds"`
+	// NotTested counts, for each leak, the labs that have no result, for example because
+	// their build failed. There is no Run of them, so without this nobody would miss them.
+	NotTested map[string]int `json:"not_tested"`
+	Parallel  int            `json:"parallel"` // the most labs at the same time
+	Seconds   int            `json:"seconds"`
 	// SumSeconds adds up the single labs
 	SumSeconds int `json:"sum_seconds"`
 }
@@ -187,6 +192,19 @@ func (t Together) check() error {
 	if t.Labs < 1 || t.Good < 0 || t.Good > t.Labs || t.Parallel < 1 || t.Seconds < 0 || t.SumSeconds < 0 {
 		return errors.New("these numbers cannot be right")
 	}
+	missing := 0
+	for leak, n := range t.NotTested {
+		if !slices.Contains(leaks, leak) {
+			return errors.New("unknown leak")
+		}
+		if n < 1 {
+			return errors.New("these numbers cannot be right")
+		}
+		missing += n
+	}
+	if missing > t.Labs-t.Good {
+		return errors.New("these numbers cannot be right")
+	}
 	return nil
 }
 
@@ -196,6 +214,8 @@ func FromSummary(data []byte) (Together, error) {
 	var summary struct {
 		Together
 		Labs []struct {
+			Leak    string `json:"leak"`
+			Result  string `json:"result"`
 			Problem string `json:"problem"`
 		} `json:"labs"`
 	}
@@ -204,10 +224,16 @@ func FromSummary(data []byte) (Together, error) {
 	}
 	result := summary.Together
 	result.Started = result.Started.UTC()
-	result.Labs, result.Good = len(summary.Labs), 0
+	result.Labs, result.Good, result.NotTested = len(summary.Labs), 0, map[string]int{}
 	for _, lab := range summary.Labs {
+		if !slices.Contains(leaks, lab.Leak) {
+			return Together{}, errors.New("unknown leak")
+		}
 		if lab.Problem == "" {
 			result.Good++
+		}
+		if lab.Result == "" {
+			result.NotTested[lab.Leak]++
 		}
 	}
 	return result, result.check()

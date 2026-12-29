@@ -24,6 +24,10 @@ const (
 	mostLabs = lock.Slots
 )
 
+// errUnfinished is the problem of every lab until it is over. So it is what the summary says
+// if 'range' gets killed.
+var errUnfinished = errors.New("the run ended before this lab was over")
+
 // order is what the user wants built.
 type order struct {
 	file      string
@@ -91,15 +95,44 @@ func build(ctx context.Context, o order) error {
 	defer context.AfterFunc(ctx, func() {
 		log("stopping: running steps end first, which can take minutes, and then every lab is deleted")
 	})()
+	if o.keep {
+		return b.create(ctx)
+	}
+	return b.test(ctx, s.repo)
+}
+
+// create is for the one lab of 'range create'. It is no test run, so it has no summary.
+func (b *batch) create(ctx context.Context) error {
+	b.save = func([]outcome) error { return nil }
+	outcomes, err := b.run(ctx)
+	if err != nil {
+		return err
+	}
+	return outcomes[0].problem
+}
+
+// test runs all labs, keeps the summary in the folder runs up to date, and shows it.
+func (b *batch) test(ctx context.Context, repo string) error {
 	started := time.Now()
-	outcomes := b.run(ctx)
+	sum := summary{Started: started.UTC().Truncate(time.Second), Parallel: min(b.parallel, len(b.labs))}
+	b.save = func(labs []outcome) error {
+		sum.Labs = labs
+		return sum.save(repo)
+	}
+	outcomes, err := b.run(ctx)
+	if err != nil {
+		return err
+	}
+	sum.Finished, sum.took = true, time.Since(started)
+	if len(outcomes) > 1 {
+		sum.print(os.Stdout)
+	}
+	if err := b.save(outcomes); err != nil {
+		return errors.Join(sum.problem(), err)
+	}
+	log("the summary is in %s", sum.path(repo))
 	if len(outcomes) == 1 {
 		return outcomes[0].problem
-	}
-	sum := summary{Started: started.UTC().Truncate(time.Second), Parallel: o.parallel, took: time.Since(started), Labs: outcomes}
-	sum.print(os.Stdout)
-	if err := sum.save(s.repo); err != nil {
-		return err
 	}
 	return sum.problem()
 }
@@ -112,6 +145,8 @@ type batch struct {
 	loginEnds time.Time
 	// open prepares one lab. It is AWS for real, or a fake in tests.
 	open func(ctx context.Context, p planned, lab lifecycle.Lab, log logger) (*site, error)
+	// save writes down how far all labs are
+	save func([]outcome) error
 }
 
 // site is where one lab will be built.
@@ -133,8 +168,27 @@ type outcome struct {
 
 // run builds and tests all labs, at most b.parallel at the same time. One that fails is an
 // outcome like any other, so it never stops the rest.
-func (b *batch) run(ctx context.Context) []outcome {
+//
+// It saves the plan before the first lab exists, and again after every test and every lab.
+// So a lab that was never built, or a run that was killed, cannot drop out of the results.
+func (b *batch) run(ctx context.Context) ([]outcome, error) {
 	outcomes := make([]outcome, len(b.labs))
+	for i, p := range b.labs {
+		outcomes[i] = outcome{planned: p, problem: errUnfinished}
+	}
+	if err := b.save(outcomes); err != nil {
+		return nil, fmt.Errorf("save the plan, so nothing was built: %w", err)
+	}
+	var mu sync.Mutex
+	note := func(i int, o outcome) {
+		mu.Lock()
+		defer mu.Unlock()
+		outcomes[i] = o
+		if err := b.save(outcomes); err != nil {
+			log("WARNING: the summary is not up to date: %v", err)
+		}
+	}
+
 	places := make(chan struct{}, b.parallel)
 	var wait sync.WaitGroup
 	for i, p := range b.labs {
@@ -142,16 +196,18 @@ func (b *batch) run(ctx context.Context) []outcome {
 		wait.Go(func() {
 			defer func() { <-places }()
 			started := time.Now()
-			outcomes[i] = b.one(ctx, p)
-			outcomes[i].took = time.Since(started)
+			o := b.one(ctx, p, func(o outcome) { note(i, o) })
+			o.took = time.Since(started)
+			note(i, o)
 		})
 	}
 	wait.Wait()
-	return outcomes
+	return outcomes, nil
 }
 
-// one takes one lab from its start to its end.
-func (b *batch) one(ctx context.Context, p planned) outcome {
+// one takes one lab from its start to its end. It calls tested when the test is done and the
+// lab still exists.
+func (b *batch) one(ctx context.Context, p planned, tested func(outcome)) outcome {
 	log := named(p.name())
 	if b.keep {
 		log = named("") // 'range create' makes only one
@@ -180,16 +236,19 @@ func (b *batch) one(ctx context.Context, p planned) outcome {
 
 	log("lab %s, files in %s", lab.ID, at.dir)
 	runner := lifecycle.Runner{Steps: at.steps, Log: log}
+	if !b.keep {
+		runner.SlotUntil = b.slotUntil(lab)
+	}
 	started := time.Now()
 	if err := runner.Create(ctx, lab); err != nil {
 		return fail(err)
 	}
 	built := time.Since(started)
 
-	var tested time.Time
+	var testEnd time.Time
 	err = runner.Test(ctx, lab, func(ctx context.Context) (bool, error) {
 		report := at.test(ctx)
-		tested = time.Now()
+		testEnd = time.Now()
 		report.Number = p.number
 		report.Steps = append([]sealtest.Step{sealtest.NewStep("build", built)}, report.Steps...)
 		result.report = &report
@@ -203,6 +262,7 @@ func (b *batch) one(ctx context.Context, p planned) outcome {
 			return false, fmt.Errorf("save the report: %w", err)
 		}
 		log("the report is in %s", path)
+		tested(outcome{planned: p, labID: lab.ID, report: &report, problem: errUnfinished})
 		return mayKeep(b.keep, p.leak, report.Overall), nil
 	})
 	if err != nil {
@@ -213,7 +273,7 @@ func (b *batch) one(ctx context.Context, p planned) outcome {
 		return result
 	}
 	// Once more, now that the last time is known
-	result.report.Steps = append(result.report.Steps, sealtest.NewStep("delete", time.Since(tested)))
+	result.report.Steps = append(result.report.Steps, sealtest.NewStep("delete", time.Since(testEnd)))
 	if _, err := result.report.Save(at.dir); err != nil {
 		return fail(fmt.Errorf("save the report: %w", err))
 	}
@@ -229,13 +289,29 @@ func (b *batch) newLab() lifecycle.Lab {
 	return lifecycle.Lab{ID: newLabID(b.settings.Name, now), ExpiresAt: now.Add(b.expiry).UTC().Truncate(time.Second)}
 }
 
-// loginLasts fails if the AWS login could end before this lab is deleted again.
+// latestStart is when a build must begin, or the AWS login could end before the lab is
+// deleted again.
+func (b *batch) latestStart(lab lifecycle.Lab) time.Time {
+	return b.loginEnds.Add(-lifecycle.TofuLimit(lab) - sealtest.Limit - spare)
+}
+
 func (b *batch) loginLasts(lab lifecycle.Lab) error {
-	if left := time.Until(b.loginEnds); left < lifecycle.TofuLimit(lab)+sealtest.Limit+spare {
+	if time.Now().After(b.latestStart(lab)) {
 		return fmt.Errorf("the AWS login ends in %s, which is too early, so this lab was not built. "+
-			"Forget it with 'rm -r ~/.aws/cli/cache', then log in again", left.Round(time.Minute))
+			"Forget it with 'rm -r ~/.aws/cli/cache', then log in again", time.Until(b.loginEnds).Round(time.Minute))
 	}
 	return nil
+}
+
+// slotUntil is how long a lab may wait for a slot, if labs outside this run have some. Other
+// labs of this run end within minutes, so waiting a third of its life is enough, and leaves
+// the rest for the build and the test.
+func (b *batch) slotUntil(lab lifecycle.Lab) time.Time {
+	until := time.Now().Add(b.expiry / 3)
+	if latest := b.latestStart(lab); latest.Before(until) {
+		return latest
+	}
+	return until
 }
 
 // judge says why a deleted lab did not end the way it should, or nil.

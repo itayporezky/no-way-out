@@ -89,9 +89,10 @@ in a slot would be refused.
   that is not local leads to the hub's range through it. No gateway of any kind.
 - `firewall-as-asked`: SSH in comes only from the hub's security group.
 - `lab-network`: the network has exactly the range of its slot.
-- `hub-as-expected`: the hub has no gateway, AWS endpoint, IPv6 or machine, one tunnel endpoint,
-  and exactly the security group rule above. Every peering leads to a network with lab tags, every
-  route to one `10.20.N.0/24`, and this lab's route to this lab's peering.
+- `hub-as-expected`: the hub has no gateway, AWS endpoint, AWS DNS, IPv6 or machine, one tunnel
+  endpoint, and exactly the security group rule above. Every peering leads to a network with lab
+  tags, and every route to one `10.20.N.0/24`. This lab's route leads to this lab's peering, and no
+  other route does.
 
 Other labs come and go during the check. A peering or a dead route of another lab that is just
 being made or deleted is no finding.
@@ -106,7 +107,8 @@ The lock of slot N is the file `lab/slots/N.json` in the data bucket:
 
 - **Take**: write it with `If-None-Match: *`, starting with slot 1. Taken (412) means the next slot.
   [409 means that somebody deleted it at that moment](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html):
-  try the same slot again. If all 9 are taken, nothing is built.
+  try the same slot again. If all 9 are taken, nothing is built: `range create` gives up, and
+  `range test` waits for up to a third of the lab's life.
 - **Release**: find the file that names this lab, and delete it with `If-Match`. So an old
   timer never frees a slot that a newer lab holds.
 
@@ -117,14 +119,21 @@ The route in the hub is why a slot needs care. When a peering is gone, its route
 its peering, and whoever takes a slot first removes a dead route to its range. If that route is
 alive, an older lab still exists, and nothing is built. [Deleting](deletion.md) has the details.
 
+Such a slot stops every new lab that reaches it, also if higher slots are free. The error names the
+peering. Find its lab with `range status` and delete it with `range delete LAB_ID`.
+
 ## One run
 
 - `-leak LIST` has names with an optional `:COUNT`. Without it, one normal lab is built.
 - `-parallel` is the most labs at once, from 1 to 9. The next lab starts when one is gone.
 - Labs are called `none-1`, `dns-on-2`. Each line on the screen has the time, that name and one event.
 - The end is one table, the total time, and next to it the sum of the single times.
-- Exit code 0 only if every lab ended as it should. One that fails never stops the others. That
-  also goes for a lab that finds no free slot.
+- Exit code 0 only if every lab ended as it should. One that fails never stops the others.
+- If a lab outside this run has a slot, fewer labs run at once and the others wait. A lab that
+  still has no slot after 15 minutes (with 45 minutes of life) fails.
+- `runs/test-TIME.json` lists all planned labs before the first one is built, and is written again
+  after every step forward. So a lab that was never tested is in [the results](results.md) too, even
+  after `kill -9`.
 - Ctrl-C ends all of them. After `kill -9`, each lab has its own timer.
 - Every lab checks before its own start that the AWS login lasts long enough for it.
 
@@ -156,6 +165,8 @@ did, with that firewall open.
 A throwaway script, as `range-admin`, with one hub and two labs:
 
 - One endpoint opened SSH to machines in both networks by private address, 8 logins at once.
+- There the hub asked for the peering and the lab accepted. `terraform/lab` does it the other way
+  round, and the permissions of `range-operator` depend on that direction.
 - A lab's rule may name the hub's security group.
 - Lab 1 could not reach lab 2 through the hub, although both sides had a route for it and lab 2 let
   in everybody from `10.0.0.0/8`.

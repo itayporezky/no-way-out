@@ -42,7 +42,14 @@ jq -r .data_bucket config.local.json | gh secret set DATA_BUCKET
 gh secret list
 ```
 
-They are not passwords: nobody can log in with them. They are secrets and not variables
+**Protect `main`.** AWS trusts whatever runs on `main`, so whoever can push there has the rights of
+`range-operator`, and with them the SSH signing key. In the repository's settings, under
+*Rules > Rulesets*, make a branch ruleset for `main` that requires a pull request and the check
+`checks`, and blocks force pushes. GitHub has rulesets for
+[public repositories, and for private ones only in a paid plan](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets).
+Until then, "only the owner can push" is all that protects it.
+
+The three secrets are not passwords: nobody can log in with them. They are secrets and not variables
 because GitHub
 [hides secrets in its logs](https://docs.github.com/en/actions/concepts/security/secrets) from
 the first line on, and
@@ -76,9 +83,9 @@ table at the end of the log says which one it was. The whole report of such a la
 
 **One run at a time.** A second run of `lab` or `nuke` waits for the first. Only one can wait: a
 third takes its place, and GitHub cancels the second. Before it builds, the job also waits up to 55
-minutes until no other lab exists. A lab from the laptop may live for 2 hours, so delete that one
-first. And do not start one while GitHub runs, because the two cannot count each other's
-connections.
+minutes until no other lab exists. If AWS does not answer that question, the job fails. A lab from
+the laptop may live for 2 hours, so delete that one first. And do not start one while GitHub runs,
+because the two cannot count each other's connections.
 
 **Repeat a failed lab** with its own case, such as `case=dns-on`. *Re-run failed jobs* repeats
 all labs. The first result stays in the run, because a miss counts.
@@ -96,6 +103,20 @@ mkdir -p results && cp "$new"/results-*/*.json results/ && rm -r "$new"
 just build && bin/range results      # writes docs/results.md
 ```
 
+**Do this for red and cancelled runs too.** `range` writes down all planned labs before it builds the
+first one. So a lab whose build failed, or that a cancel cut off, is in the table as "not tested".
+Only if the runner itself dies, or the upload fails, nothing arrives. Then write the run down by
+hand, with one entry for each lab that was planned:
+
+```bash
+mkdir -p runs && cat > runs/test-by-hand.json <<EOT
+{"started": "2030-01-31T12:00:00Z", "parallel": 2, "labs": [
+  {"leak": "none", "problem": "the runner died"},
+  {"leak": "dns-on", "problem": "the runner died"}]}
+EOT
+bin/range results runs/test-by-hand.json
+```
+
 `just check` fails if [docs/results.md](results.md) does not fit the files. The workflow does
 not commit anything itself, so it needs no right to change the repository.
 
@@ -109,7 +130,7 @@ So nothing private may be in them today.
 |---|---|
 | account ID, bucket names | they are secrets, so GitHub hides them |
 | the listener's domain, address and machine | the first step after the login reads and [masks](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#masking-a-value-in-a-log) them |
-| other addresses (such as the runner's own), IDs of AWS resources | `scripts/redact.sh`, which knows their form |
+| other addresses (such as the runner's own, IPv4 and IPv6), IDs of AWS resources | `scripts/redact.sh`, which knows their form |
 | the AWS keys | the login action masks them |
 
 A mask only finds the exact text. So look at the logs once before the repository becomes
@@ -148,10 +169,11 @@ give the order:
 | 0 | the step's shell gets SIGINT | nothing: bash waits for `range`, which does not get the signal |
 | 7.5 | the shell gets SIGTERM | bash ends. `range` and OpenTofu go on without it |
 | 10 | if the shell is still there, it is killed | it is not |
-| some more | the job ends and [kills every process it started](https://github.com/actions/runner/blob/main/src/Runner.Worker/JobExtension.cs) | `range` and OpenTofu die at once. Then the machine is thrown away |
+| next | steps with `always()` still run, and the whole job has 5 minutes | the results so far are uploaded, with every unfinished lab as "not tested". `range` still works meanwhile |
+| then | the job ends and [kills every process it started](https://github.com/actions/runner/blob/main/src/Runner.Worker/JobExtension.cs) | `range` and OpenTofu die at once. Then the machine is thrown away |
 
-We tried the first two rows on a laptop with a stand-in for `range`. So a cancel is the
-`kill -9` of [experiment 2](experiment-02.md), at a random moment. **We add no clean-up on
+We tried the first two rows on a laptop with a stand-in for `range`. The upload after a
+cancel is not tried yet. So a cancel is the `kill -9` of [experiment 2](experiment-02.md), at a random moment. **We add no clean-up on
 purpose.** Deleting a lab takes about a minute, and GitHub gives us ten seconds. Every lab
 has a timer of its own in AWS, which started before the lab did and deletes it without us.
 

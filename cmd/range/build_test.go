@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -15,16 +16,20 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/itayporezky/no-way-out/internal/fakeaws"
 	"github.com/itayporezky/no-way-out/internal/labfile"
 	"github.com/itayporezky/no-way-out/internal/lifecycle"
+	"github.com/itayporezky/no-way-out/internal/lock"
 	"github.com/itayporezky/no-way-out/internal/results"
 	"github.com/itayporezky/no-way-out/internal/sealtest"
 	"github.com/itayporezky/no-way-out/internal/sweep"
 	"github.com/itayporezky/no-way-out/internal/verdict"
 )
 
-// cloud plays AWS for many labs at the same time, and remembers what exists.
+// cloud plays AWS for many labs at the same time, and remembers what exists. The slots are
+// the real code.
 type cloud struct {
+	slots  fakeaws.S3
 	mu     sync.Mutex
 	exists map[string]bool // by lab ID
 	timers map[string]bool
@@ -61,10 +66,15 @@ func (s fakeSteps) StopTimer(context.Context, string) error {
 	s.set(s.timers, false)
 	return nil
 }
-func (s fakeSteps) TakeLock(context.Context, lifecycle.Lab) (int, error) { return 1, nil }
-func (s fakeSteps) ReleaseLock(context.Context, string) error            { return nil }
-func (s fakeSteps) ClearSlot(context.Context, int) error                 { return nil }
-func (s fakeSteps) Init(time.Duration) error                             { return nil }
+func (s fakeSteps) TakeLock(ctx context.Context, lab lifecycle.Lab) (int, error) {
+	return lock.Take(ctx, &s.slots, "data", lab.ID, lab.ExpiresAt)
+}
+func (s fakeSteps) ReleaseLock(ctx context.Context, labID string) error {
+	_, err := lock.Release(ctx, &s.slots, "data", labID)
+	return err
+}
+func (s fakeSteps) ClearSlot(context.Context, int) error { return nil }
+func (s fakeSteps) Init(time.Duration) error             { return nil }
 func (s fakeSteps) Apply(time.Duration, int) error {
 	s.set(s.exists, true)
 	time.Sleep(40 * time.Second)
@@ -105,6 +115,7 @@ func (c *cloud) batch(t *testing.T, list string, parallel int) *batch {
 		settings:  &labfile.Lab{Name: "acme", Machines: map[string]labfile.Machine{"ai": {}}},
 		expiry:    45 * time.Minute,
 		loginEnds: time.Now().Add(2 * time.Hour),
+		save:      func([]outcome) error { return nil }, // test and create set their own
 	}
 	b.open = func(_ context.Context, p planned, lab lifecycle.Lab, _ logger) (*site, error) {
 		return &site{
@@ -126,6 +137,16 @@ func (c *cloud) batch(t *testing.T, list string, parallel int) *batch {
 		}, nil
 	}
 	return b
+}
+
+// mustRun runs all labs. Only the first save can make it fail.
+func mustRun(ctx context.Context, t *testing.T, b *batch) []outcome {
+	t.Helper()
+	outcomes, err := b.run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return outcomes
 }
 
 // problems returns "none-1: why" for every lab that did not end as it should.
@@ -151,7 +172,7 @@ func (c *cloud) mustBeEmpty(t *testing.T, timers int) {
 func TestManyLabsAtOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, started := newCloud(), time.Now()
-		outcomes := c.batch(t, "none:5,dns-on:3,metadata-on:3,internet-route:3,port-8443:3", 9).run(t.Context())
+		outcomes := mustRun(t.Context(), t, c.batch(t, "none:5,dns-on:3,metadata-on:3,internet-route:3,port-8443:3", 9))
 		if bad := problems(outcomes); len(outcomes) != 17 || len(bad) > 0 {
 			t.Errorf("%d labs, problems: %v", len(outcomes), bad)
 		}
@@ -179,7 +200,7 @@ func TestOneBadLabDoesNotStopTheOthers(t *testing.T) {
 			}
 			return open(ctx, p, lab, log)
 		}
-		outcomes := b.run(t.Context())
+		outcomes := mustRun(t.Context(), t, b)
 		want := []string{
 			"dns-on-1: tofu apply: tofu says no\nin many lines",
 			"none-2: the test ended as inconclusive and not as ready",
@@ -195,13 +216,133 @@ func TestOneBadLabDoesNotStopTheOthers(t *testing.T) {
 	})
 }
 
+// A lab that somebody keeps has one of the nine slots. The ninth lab of a run waits then, and
+// neither it nor the labs after it fail.
+func TestSomebodyElseHasASlot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, started := newCloud(), time.Now()
+		if _, err := lock.Take(t.Context(), &c.slots, "data", "kept", started.Add(2*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		outcomes := mustRun(t.Context(), t, c.batch(t, "none:5,dns-on:3,metadata-on:3,internet-route:3,port-8443:3", 9))
+		if bad := problems(outcomes); len(bad) > 0 {
+			t.Errorf("problems: %q", bad)
+		}
+		if c.most != 8 {
+			t.Errorf("%d labs existed at the same time, want 8", c.most)
+		}
+		if took := time.Since(started); took > 9*time.Minute { // three rounds of 160 seconds
+			t.Errorf("took %s", took)
+		}
+		c.mustBeEmpty(t, 0)
+	})
+}
+
+// If no slot gets free, a lab gives up in time: before the login is too old for it.
+func TestNoSlotGetsFree(t *testing.T) {
+	for login, want := range map[time.Duration]time.Duration{
+		2 * time.Hour: 15 * time.Minute, // a third of a lab's life
+		20*time.Minute + sealtest.Limit + spare + time.Minute: time.Minute,
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			c, started := newCloud(), time.Now()
+			for i := range lock.Slots {
+				if _, err := lock.Take(t.Context(), &c.slots, "data", fmt.Sprint("kept-", i), started.Add(3*time.Hour)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			b := c.batch(t, "none", 1)
+			b.loginEnds = started.Add(login)
+			bad := problems(mustRun(t.Context(), t, b))
+			if len(bad) != 1 || !strings.HasPrefix(bad[0], "none-1: all 9 slots are taken: kept-0 until ") {
+				t.Errorf("problems: %q", bad)
+			}
+			if took := time.Since(started); took < want || took > want+10*time.Second {
+				t.Errorf("gave up after %s, want %s", took, want)
+			}
+			c.mustBeEmpty(t, 0)
+		})
+	}
+}
+
+// Whatever moment 'range' is killed in, the last saved summary has every planned lab.
+func TestEveryLabIsWrittenDown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newCloud()
+		c.broken["dns-on-1"] = errors.New("tofu says no")
+		c.slow["none-1"] = 50 * time.Second // else it changes in the same moment as dns-on-1
+		b := c.batch(t, "none:2,dns-on", 2)
+		var history []string
+		b.save = func(labs []outcome) error {
+			if len(history) == 0 && len(c.exists) > 0 { // nothing runs yet, so no lock is needed
+				t.Error("a lab was built before the plan was saved")
+			}
+			var line []string
+			for _, o := range labs {
+				state := "planned"
+				switch {
+				case o.problem == nil:
+					state = "good"
+				case !errors.Is(o.problem, errUnfinished):
+					state = "bad"
+				case o.report != nil:
+					state = "tested"
+				}
+				line = append(line, state)
+			}
+			history = append(history, strings.Join(line, " "))
+			return nil
+		}
+		mustRun(t.Context(), t, b)
+		// range spreads the leaks, so the second lab is dns-on-1. Its build fails.
+		want := []string{"planned planned planned", "tested planned planned", "tested bad planned",
+			"good bad planned", "good bad tested", "good bad good"}
+		if !slices.Equal(history, want) {
+			t.Errorf("got  %q\nwant %q", history, want)
+		}
+
+		b.save = func([]outcome) error { return errors.New("disk full") }
+		c.most = 0
+		if _, err := b.run(t.Context()); err == nil || c.most > 0 {
+			t.Errorf("without a saved plan: %v, %d labs were built", err, c.most)
+		}
+	})
+}
+
+// One lab, or a run in which every build fails, must be in the public results too.
+func TestFailedBuildsArePublished(t *testing.T) {
+	for list, want := range map[string]map[string]int{"dns-on": {"dns-on": 1}, "none:2": {"none": 2}} {
+		synctest.Test(t, func(t *testing.T) {
+			c, repo := newCloud(), t.TempDir()
+			for _, name := range []string{"dns-on-1", "none-1", "none-2"} {
+				c.broken[name] = errors.New("tofu says no")
+			}
+			if err := c.batch(t, list, 9).test(t.Context(), repo); err == nil {
+				t.Errorf("%s: no error", list)
+			}
+			files, err := filepath.Glob(filepath.Join(repo, "runs/*"))
+			if err != nil || len(files) != 1 {
+				t.Fatalf("%s: files %v, %v, want one", list, files, err)
+			}
+			data, err := os.ReadFile(files[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := results.FromSummary(data)
+			if err != nil || !got.Finished || got.Good != 0 || !reflect.DeepEqual(got.NotTested, want) {
+				t.Errorf("%s: published %+v, %v", list, got, err)
+			}
+		})
+	}
+}
+
 // The first labs still fit into the login. The next one would start too late.
 func TestLoginEndsDuringTheRun(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := newCloud()
 		b := c.batch(t, "none:3", 2)
 		b.loginEnds = time.Now().Add(20*time.Minute + sealtest.Limit + spare + time.Minute)
-		bad := problems(b.run(t.Context()))
+		bad := problems(mustRun(t.Context(), t, b))
 		if len(bad) != 1 || !strings.HasPrefix(bad[0], "none-3: the AWS login ends in ") {
 			t.Errorf("problems: %q", bad)
 		}
@@ -218,7 +359,7 @@ func TestCtrlC(t *testing.T) {
 			ctx, stop := context.WithCancel(t.Context())
 			time.AfterFunc(after, stop)
 			started := time.Now()
-			bad := problems(b.run(ctx))
+			bad := problems(mustRun(ctx, t, b))
 			if len(bad) == 0 {
 				t.Errorf("after %s: nobody noticed the Ctrl-C", after)
 			}
@@ -236,7 +377,7 @@ func TestSummary(t *testing.T) {
 	good.Steps = []sealtest.Step{{Name: "build", Seconds: 41}, {Name: "delete", Seconds: 62}}
 	missed.Checks = missed.Checks[:3]
 	s := summary{
-		Started: time.Date(2030, 1, 31, 12, 0, 0, 0, time.UTC), Parallel: 2, took: 200 * time.Second,
+		Started: time.Date(2030, 1, 31, 12, 0, 0, 0, time.UTC), Finished: true, Parallel: 2, took: 200 * time.Second,
 		Labs: []outcome{
 			{planned: planned{"none", 1}, labID: "acme-1", report: &good, took: 163 * time.Second},
 			{planned: planned{"dns-on", 1}, labID: "acme-2", report: &missed, took: 180 * time.Second, problem: planned{"dns-on", 1}.judge(missed, &labfile.Lab{})},
@@ -273,8 +414,9 @@ func TestSummary(t *testing.T) {
 	if !json.Valid(data) {
 		t.Errorf("not JSON: %s", data)
 	}
-	want := results.Together{Started: s.Started, Labs: 3, Good: 1, Parallel: 2, Seconds: 200, SumSeconds: 393}
-	if got, err := results.FromSummary(data); err != nil || got != want {
+	want := results.Together{Started: s.Started, Finished: true, Labs: 3, Good: 1,
+		NotTested: map[string]int{"dns-on": 1}, Parallel: 2, Seconds: 200, SumSeconds: 393}
+	if got, err := results.FromSummary(data); err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v, %v, want %+v", got, err, want)
 	}
 }

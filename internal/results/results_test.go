@@ -272,12 +272,18 @@ func TestPage(t *testing.T) {
 		Steps: []sealtest.Step{{Name: "Nmap", Seconds: 44}, {Name: "build", Seconds: 65}}}
 	unclear := Run{Leak: "dns-on", Overall: verdict.Unclear, Settings: Found, Probe: Unclear, Nmap: NotRun, Analyzer: NotRun, Listener: Unclear, OtherLab: NotRun,
 		Steps: []sealtest.Step{{Name: "Nmap", Seconds: 151}}}
+	failed := Page(All{Together: []Together{{Labs: 17, NotTested: map[string]int{"none": 5}}}})
+	if strings.Contains(failed, "No runs yet") || !strings.Contains(failed, "| none (a normal lab) | 5 | 5 not tested |") {
+		t.Errorf("a run in which nothing was built is missing:\n%s", failed)
+	}
 	page := Page(All{Runs: []Run{noticed, unclear, noticed}, Together: []Together{
-		{Started: time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC), Labs: 17, Good: 16, Parallel: 9, Seconds: 665, SumSeconds: 3130}}})
+		{Started: time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC), Finished: true, Labs: 17, Good: 16, Parallel: 9, Seconds: 665, SumSeconds: 3130},
+		{Started: time.Date(2027, 1, 2, 4, 4, 5, 0, time.UTC), Labs: 4, NotTested: map[string]int{"dns-on": 1, "port-8443": 2}, Parallel: 4}}})
 	for _, row := range []string{
 		"| none (a normal lab) | 0 | no runs yet | | | | | | |\n",
-		"| dns-on | 3 | 2 blocked, 1 inconclusive | 3/3 | 2/2, 1 inconclusive | 0/2, 1 not run | 0/2, 1 not run | 2/2, 1 inconclusive | 0/2, 1 not run |\n",
-		"| 2027-01-02 03:04 | 17 | 16 | 9 | 11m 5s | 52m 10s |\n",
+		"| dns-on | 4 | 2 blocked, 1 inconclusive, 1 not tested | 3/3 | 2/2, 1 inconclusive | 0/2, 1 not run | 0/2, 1 not run | 2/2, 1 inconclusive | 0/2, 1 not run |\n",
+		"| port-8443 | 2 | 2 not tested |  |  |  |  |  |  |\n",
+		"| 2027-01-02 03:04 | 17 | 16 | 9 | 11m 5s | 52m 10s |\n| 2027-01-02 04:04 | 4 | 0 | 4 | stopped before the end |  |\n",
 		"| build | 1m 5s | 1m 5s |\n| Nmap | 44s | 2m 31s |\n",
 	} {
 		if !strings.Contains(page, row) {
@@ -287,12 +293,13 @@ func TestPage(t *testing.T) {
 }
 
 // The summary of a run has names, IDs and whatever OpenTofu said last.
-func TestSummaryKeepsOnlyNumbers(t *testing.T) {
+func TestSummaryKeepsOnlyNumbersAndLeaks(t *testing.T) {
 	text := strings.Join(private, " ")
-	got, err := FromSummary([]byte(`{"started": "2027-01-02T03:04:05Z", "parallel": 9, "seconds": 665, "sum_seconds": 3130, "note": "` + text + `",
-		"labs": [{"name": "none-1", "lab_id": "acme-1", "result": "ready"}, {"name": "` + text + `", "problem": "` + text + `"}]}`))
-	want := Together{Started: time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC), Labs: 2, Good: 1, Parallel: 9, Seconds: 665, SumSeconds: 3130}
-	if err != nil || got != want {
+	got, err := FromSummary([]byte(`{"started": "2027-01-02T03:04:05Z", "finished": true, "parallel": 9, "seconds": 665, "sum_seconds": 3130, "note": "` + text + `",
+		"labs": [{"name": "none-1", "leak": "none", "lab_id": "acme-1", "result": "ready"}, {"name": "` + text + `", "leak": "dns-on", "problem": "` + text + `"}]}`))
+	want := Together{Started: time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC), Finished: true, Labs: 2, Good: 1,
+		NotTested: map[string]int{"dns-on": 1}, Parallel: 9, Seconds: 665, SumSeconds: 3130}
+	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v, %v", got, err)
 	}
 	dir := t.TempDir()
@@ -305,11 +312,20 @@ func TestSummaryKeepsOnlyNumbers(t *testing.T) {
 		t.Fatal(err)
 	}
 	noneIn(t, "the file", string(data))
-	if all, err := Load(dir); err != nil || len(all.Together) != 1 || all.Together[0] != want {
+	if all, err := Load(dir); err != nil || len(all.Together) != 1 || !reflect.DeepEqual(all.Together[0], want) {
 		t.Errorf("loaded %+v, %v", all, err)
 	}
-	if _, err := FromSummary([]byte(`{"labs": []}`)); err == nil {
-		t.Error("a summary without labs was accepted")
+	for name, broken := range map[string]string{
+		"without labs":    `{"labs": []}`,
+		"without a leak":  `{"parallel": 1, "labs": [{"result": "ready"}]}`,
+		"private in leak": `{"parallel": 1, "labs": [{"leak": "` + text + `", "problem": "x"}]}`,
+	} {
+		_, err := FromSummary([]byte(broken))
+		if err == nil {
+			t.Errorf("a summary %s was accepted", name)
+			continue
+		}
+		noneIn(t, "the error", err.Error())
 	}
 }
 

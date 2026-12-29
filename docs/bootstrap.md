@@ -171,7 +171,8 @@ provider must list `sts.amazonaws.com` as an audience.
 
 Jobs that use a GitHub environment, and workflows started by `pull_request`, have
 a different subject and are refused. Never use `pull_request_target` in this
-repository: it runs as `main`, so it could use the role. Before relying on the
+repository: it runs as `main`, so it could use the role. For the same reason,
+[protect `main`](github.md#setup-once). Before relying on the
 subject, compare it with the `sub` in a real token.
 
 ## What the operator policy asks of other layers

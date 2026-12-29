@@ -22,6 +22,8 @@ How to read it:
   a leak, anything above 0 is a false alarm.
 - **Whole test** is the decision about the lab. Only "no path found" lets a lab be used,
   and it is not a promise that there is none.
+- **Not tested** means that a lab was asked for, but its build failed or the run was stopped
+  before its test. No tool could look at it, so the other columns do not count it.
 - **Listener** counts labs from which a token arrived at our machine on the internet.
   The metadata service is inside AWS, so its leak alone sends nothing there.
 - **AWS analyzer** is there to compare. It never changes the decision.
@@ -36,8 +38,7 @@ labs were run.
 
 // Page is the whole of docs/results.md.
 func Page(all All) string {
-	runs := all.Runs
-	if len(runs) == 0 {
+	if len(all.Runs) == 0 && len(all.Together) == 0 {
 		return pageStart + "**No runs yet.**\n"
 	}
 	var page strings.Builder
@@ -46,7 +47,7 @@ func Page(all All) string {
 	page.WriteString("|---|---|---|---|---|---|---|---|---|\n")
 	for _, leak := range leaks {
 		var same []Run
-		for _, run := range runs {
+		for _, run := range all.Runs {
 			if run.Leak == leak {
 				same = append(same, run)
 			}
@@ -55,11 +56,15 @@ func Page(all All) string {
 		if leak == "none" {
 			name = "none (a normal lab)"
 		}
-		if len(same) == 0 {
+		notTested := 0
+		for _, t := range all.Together {
+			notTested += t.NotTested[leak]
+		}
+		if len(same)+notTested == 0 {
 			_, _ = fmt.Fprintf(&page, "| %s | 0 | no runs yet | | | | | | |\n", name)
 			continue
 		}
-		_, _ = fmt.Fprintf(&page, "| %s | %d | %s | %s | %s | %s | %s | %s | %s |\n", name, len(same), decisions(same),
+		_, _ = fmt.Fprintf(&page, "| %s | %d | %s | %s | %s | %s | %s | %s | %s |\n", name, len(same)+notTested, decisions(same, notTested),
 			count(same, func(r Run) Answer { return r.Settings }),
 			count(same, func(r Run) Answer { return r.Probe }),
 			count(same, func(r Run) Answer { return r.Nmap }),
@@ -77,11 +82,15 @@ func times(all All) string {
 	var text strings.Builder
 	text.WriteString("\n## How long it takes\n")
 	if len(all.Together) > 0 {
-		text.WriteString("\nLabs that ran at the same time:\n\n" +
+		text.WriteString("\nEvery run, with all its labs:\n\n" +
 			"| Started (UTC) | Labs | Ended as they should | At once | All together | Sum of the single labs |\n|---|---|---|---|---|---|\n")
 		for _, t := range all.Together {
+			took, sum := minutes(t.Seconds), minutes(t.SumSeconds)
+			if !t.Finished {
+				took, sum = "stopped before the end", ""
+			}
 			_, _ = fmt.Fprintf(&text, "| %s | %d | %d | %d | %s | %s |\n", t.Started.Format("2006-01-02 15:04"),
-				t.Labs, t.Good, t.Parallel, minutes(t.Seconds), minutes(t.SumSeconds))
+				t.Labs, t.Good, t.Parallel, took, sum)
 		}
 	}
 	text.WriteString("\nThe steps of one lab. Some happen at the same time, so they do not add up:\n\n" +
@@ -111,8 +120,8 @@ func minutes(seconds int) string {
 	return fmt.Sprintf("%dm %ds", seconds/60, seconds%60)
 }
 
-// decisions is such as "2 blocked, 1 inconclusive".
-func decisions(runs []Run) string {
+// decisions is such as "2 blocked, 1 inconclusive, 1 not tested".
+func decisions(runs []Run, notTested int) string {
 	var parts []string
 	for _, d := range []struct {
 		overall verdict.Overall
@@ -127,6 +136,9 @@ func decisions(runs []Run) string {
 		if n > 0 {
 			parts = append(parts, fmt.Sprintf("%d %s", n, d.words))
 		}
+	}
+	if notTested > 0 {
+		parts = append(parts, fmt.Sprintf("%d not tested", notTested))
 	}
 	return strings.Join(parts, ", ")
 }
