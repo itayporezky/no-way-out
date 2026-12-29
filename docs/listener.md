@@ -23,6 +23,9 @@ If it is off or missing, silence proves nothing, so a lab is then at most `incon
 
 ## A machine that anybody can reach
 
+This is how it looks after `just listener-deploy`. Before that, the first two rows are not
+true yet.
+
 | Risk | What limits it |
 |---|---|
 | Somebody attacks SSH, which the open firewall lets through | The kernel drops everything to `sshd` that does not come from the endpoint's subnet (`IPAddressDeny`). `sshd` checks the address again |
@@ -47,8 +50,10 @@ stranger costs one entry, on any of the 65,535 ports. When the table is full, AW
 packets.
 
 AWS does not publish how large the table is on a `t2.micro`. We do not depend on it: the
-seal test sends tokens of its own before and after the lab's. If one of those is lost, the
-result is `inconclusive`. A full table cannot turn into "no path found".
+seal test sends tokens of its own before and after the lab's. If the table is full at one of
+those two moments, the result is `inconclusive`. A table that fills up and empties again
+between them, in about 90 seconds, would go unnoticed: AWS drops those packets before the
+machine could count them.
 
 ## Cost
 
@@ -88,23 +93,15 @@ tofu plan -out=listener.tfplan && tofu apply listener.tfplan
 rm listener.tfplan
 ```
 
-It takes some minutes, because of the tunnel endpoint. Nothing in it needs the DNS records
-to exist. At the end it prints the two records to add at the provider of `example.com`
-(`tofu output -raw dns_records` shows them again):
+It takes some minutes, because of the tunnel endpoint. Another `tofu plan` must then say "No
+changes".
 
-```
-leak.example.com.  NS  ns.leak.example.com.
-ns.leak.example.com.  A  192.0.2.1
-```
-
-The first one says that names below `leak.example.com` are answered by another server. The
-second one says where that server is. It is needed because the server's name is inside the
-zone it answers for: without the address, a resolver would have to ask the listener where
-the listener is. If the provider offers a proxy for the A record, switch it off.
-
-Then install the program. Go, `jq` and `curl` must be on the laptop.
+Install the program right away, before the DNS records. Until then the machine runs the plain
+base image on the open internet: its `sshd` answers everybody, and would let in a lab
+machine's certificate. Go, `jq` and `curl` must be on the laptop.
 
 ```bash
+cd ../..
 aws sts get-caller-identity --profile range-operator-mfa
 AWS_PROFILE=range-operator just listener-deploy
 ```
@@ -116,6 +113,19 @@ is refused.
 
 **Why not build a second image?** An image takes many minutes to make, needs its own clean-up
 and is out of date after every change to the program. Sending a file takes seconds.
+
+Then add two records at the provider of `example.com`. The apply printed them, and
+`tofu output -raw dns_records` in `terraform/listener` shows them again:
+
+```
+leak.example.com.  NS  ns.leak.example.com.
+ns.leak.example.com.  A  192.0.2.1
+```
+
+The first one says that names below `leak.example.com` are answered by another server. The
+second one says where that server is. It is needed because the server's name is inside the
+zone it answers for: without the address, a resolver would have to ask the listener where
+the listener is. If the provider offers a proxy for the A record, switch it off.
 
 When the records are there, any resolver should find the listener and return its address:
 
@@ -141,7 +151,7 @@ It switches itself off 8 hours after the start. Switch it off and on for another
 - **The record is full** (10 MB, every export then says that something was lost):
   `just listener-deploy` empties it.
 - **A newer base image, or a login that no longer works**: replace the machine. The address
-  and the DNS records stay.
+  and the DNS records stay. Install the program right away, for the same reason as above.
 
   ```bash
   cd terraform/listener
