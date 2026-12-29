@@ -17,8 +17,9 @@ func TestBadInput(t *testing.T) {
 		"create a.yaml -expires-in -5m",
 		"create a.yaml -leak dns-on", "create a.yaml -leak port-8443", "create -leak=none a.yaml",
 		"test", "test a.yaml -leak", "test a.yaml -leak none-such", "test a.yaml -leak=",
-		"test a.yaml -expires-in 1h", "check-listener now", "delete ../x", "delete UPPER", "delete a b",
+		"test a.yaml -expires-in -5m", "check-listener now", "delete ../x", "delete UPPER", "delete a b",
 		"status now", "audit -save", "audit everything", "nuke no", "nuke yes please",
+		"results -check report.json", "results -all",
 	} {
 		var input inputError
 		if err := run(t.Context(), strings.Fields(line)); !errors.As(err, &input) {

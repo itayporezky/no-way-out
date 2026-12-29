@@ -19,7 +19,8 @@ import (
 const usage = `usage:
   range create FILE [-expires-in 40m]  build a lab and look for ways out. Keep it only if
                                        there is no path found. It deletes itself later
-  range test FILE [-leak NAME]         the same, but always delete the lab. With a leak made
+  range test FILE [-leak NAME] [-expires-in 45m]
+                                       the same, but always delete the lab. With a leak made
                                        on purpose, succeed only if the test finds it. NAME is
                                        dns-on, metadata-on, internet-route or port-8443
   range check-listener                 see if the listener outside hears this computer
@@ -27,10 +28,12 @@ const usage = `usage:
   range status                         the active lab, its time left, and what exists
   range audit [-save-baseline]         list what nobody expects in the account
   range nuke [yes]                     list everything of ours, or delete it with 'yes'
+  range results [-check] [REPORT...]   save what may be public of these report.json files, and
+                                       write docs/results.md. -check: is that file up to date?
 
 create, test, check-listener, delete and nuke yes need AWS_PROFILE=range-operator. audit
 needs range-read, and range-admin to save the baseline. status and a plain nuke work with
-all three.
+all three. results needs no login.
 `
 
 // inputError is a mistake in what the user typed or in the lab file: exit code 2.
@@ -81,12 +84,16 @@ func run(ctx context.Context, args []string) error {
 
 	case "test":
 		leak := flags.String("leak", "none", "")
+		expiresIn := flags.Duration("expires-in", 0, "")
 		words, err := parse(flags, args, 1)
 		if err != nil {
 			return err
 		}
 		if len(words) == 0 {
 			return badInput("test needs a lab file")
+		}
+		if *expiresIn < 0 {
+			return badInput("-expires-in cannot be negative")
 		}
 		if _, known := leaks[*leak]; !known && *leak != "none" {
 			return badInput("-leak can only be none, %s", leakNames())
@@ -96,7 +103,7 @@ func run(ctx context.Context, args []string) error {
 		}
 		ctx, stop := catchCtrlC(ctx)
 		defer stop()
-		return build(ctx, order{file: words[0], leak: *leak})
+		return build(ctx, order{file: words[0], expiresIn: *expiresIn, leak: *leak})
 
 	case "check-listener":
 		if _, err := parse(flags, args, 0); err != nil {
@@ -144,6 +151,17 @@ func run(ctx context.Context, args []string) error {
 			return badInput("nuke takes only 'yes'")
 		}
 		return nuke(ctx, len(words) == 1)
+
+	case "results":
+		check := flags.Bool("check", false, "")
+		words, err := parse(flags, args, len(args))
+		if err != nil {
+			return err
+		}
+		if *check && len(words) > 0 {
+			return badInput("-check takes no reports")
+		}
+		return publish(words, *check)
 
 	case "help", "-h", "-help", "--help":
 		fmt.Print(usage)

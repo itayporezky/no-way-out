@@ -63,6 +63,7 @@ check: init-tofu
         unformatted=$(gofmt -l .)
         [ -z "$unformatted" ] || { echo "run 'just fmt' on: $unformatted" >&2; exit 1; }
         scripts/tool.sh golangci-lint run
+        go run ./cmd/range results -check # docs/results.md fits results/
     fi
 
 # Run the unit tests
