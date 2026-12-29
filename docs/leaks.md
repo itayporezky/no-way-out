@@ -104,8 +104,15 @@ belongs to the machine and goes with it.
 
 ## Try them
 
-`experiments/04-leaks.sh LEAK` runs one leak and compares the tools with the table above. It
-needs the same as [experiment 3](experiment-03.md#method), and about 5 minutes (an estimate).
+```bash
+AWS_PROFILE=range-operator bin/range test labs/acme.yaml -leak dns-on
+bin/range results runs/LAB_ID/report.json runs/test-TIME.json    # both are named at the end
+```
+
+This writes [the results](results.md), with a column for each tool. Compare its row with the table
+above. It needs the same as
+[experiment 3](experiment-03.md#method). `experiments/05-parallel.sh all` runs all four, three
+times each.
 
 ## Not tested yet
 
