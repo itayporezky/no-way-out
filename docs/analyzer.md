@@ -132,9 +132,10 @@ analysis. Then the sweep tries again, as it does for everything else.
 use and delete only questions and analyses with the tags of a lab. The analyzer reads the
 network with the rights of whoever starts it, so the policy also has the read-only rights
 that [AWS's own policy](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AmazonVPCNetworkAccessAnalyzerFullAccessPolicy.html)
-has for this. Left out are Direct Connect and Global Accelerator, which
+has for this. Left out are Global Accelerator, which
 [AWS says can be omitted](https://docs.aws.amazon.com/vpc/latest/network-access-analyzer/security-iam-awsmanpol.html),
-and resource groups, which we do not use.
+and resource groups, which we do not use. AWS says the same of Direct Connect, but without it
+the analyzer warned that it could not analyze everything, and we do not count that as an answer.
 
 After an update, apply `terraform/bootstrap`, then run `just janitor` and apply
 `terraform/control`. Without the first, the report says "not run: UnauthorizedOperation".

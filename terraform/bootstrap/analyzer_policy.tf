@@ -69,6 +69,7 @@ resource "aws_iam_policy" "analyzer" {
         Sid    = "ReadByTheAnalyzer"
         Effect = "Allow"
         Action = [
+          "directconnect:Describe*", # not in use, but without it every answer has a warning
           "ec2:GetManagedPrefixListEntries",
           "ec2:GetTransitGateway*",
           "ec2:SearchTransitGatewayRoutes",
