@@ -1,16 +1,14 @@
 # Many labs at the same time
 
-One `range` process builds, tests and deletes up to nine labs at once.
-
-**State:** everything on this page is written and tested without AWS. Only what is under
-[Tried on AWS](#tried-on-aws) has been seen there.
+One `range` process builds, tests and deletes up to nine labs at once. 17 labs took 6 minutes
+37 seconds that way: [experiment 5](experiment-05.md) has the measurements.
 
 ```bash
 bin/range test labs/acme.yaml -leak none:5,dns-on:3,metadata-on:3,internet-route:3,port-8443:3
 ```
 
-At first one lab existed at a time and took about nine minutes. Almost six of them were
-waiting for its tunnel endpoint. AWS allows
+At first one lab existed at a time and took 8 to 11 minutes. Almost six of them were
+waiting for its own tunnel endpoint. AWS allows
 [5 such endpoints in a region, and no more](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/eice-quotas.html).
 So one endpoint now stays for ever, in a network of its own, and all labs share it:
 
@@ -48,8 +46,7 @@ two labs can never have the same ones. Terraform has no variable for a range, on
 
 Connections are the tightest one: a tenth lab would leave none. 17 labs also fit in two
 rounds with 9 slots, and need three with 8. [The listener](listener.md#how-many-labs-it-can-hear-at-once)
-may be able to follow fewer scans than that. Then fewer labs run at once, with `-parallel`, but the
-slots stay 9.
+kept up with nine.
 
 A machine uses one connection at a time. One `range` process never has more than 18 open:
 number 19 waits (`internal/guest`). Labs with more than two machines are therefore slower, not
@@ -157,20 +154,5 @@ The first lab of a run that is ready finds nobody to try. So a run with at least
 planted route out, next to each other, fails if none of them has the second result.
 
 **What this does not show:** in a normal lab the machine's own firewall already stops these
-packets, so the test cannot say if the network would have stopped them as well. The trial below
-did, with that firewall open.
-
-## Tried on AWS
-
-A throwaway script, as `range-admin`, with one hub and two labs:
-
-- One endpoint opened SSH to machines in both networks by private address, 8 logins at once.
-- There the hub asked for the peering and the lab accepted. `terraform/lab` does it the other way
-  round, and the permissions of `range-operator` depend on that direction.
-- A lab's rule may name the hub's security group.
-- Lab 1 could not reach lab 2 through the hub, although both sides had a route for it and lab 2 let
-  in everybody from `10.0.0.0/8`.
-- Network, peering and machine took about 30 seconds for each lab. The endpoint took 5 minutes.
-
-**Not tried yet:** all of this with the rights of `range-operator` and the janitor, nine labs
-at once, and nine timers at the same moment.
+packets, so the test cannot say if the network would have stopped them as well.
+[The trial](experiment-05.md#before-it-the-trial) did, with that firewall open.
