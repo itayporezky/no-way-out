@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/itayporezky/no-way-out/internal/lock"
 )
 
 const usage = `usage:
@@ -91,7 +93,7 @@ func run(ctx context.Context, args []string) error {
 
 	case "test":
 		list := flags.String("leak", "none", "")
-		parallel := flags.Int("parallel", mostLabs, "")
+		parallel := flags.Int("parallel", lock.Slots, "")
 		expiresIn := flags.Duration("expires-in", 0, "")
 		words, err := parse(flags, args, 1)
 		if err != nil {
@@ -103,8 +105,8 @@ func run(ctx context.Context, args []string) error {
 		if *expiresIn < 0 {
 			return badInput("-expires-in cannot be negative")
 		}
-		if *parallel < 1 || *parallel > mostLabs {
-			return badInput("-parallel must be from 1 to %d", mostLabs)
+		if *parallel < 1 || *parallel > lock.Slots {
+			return badInput("-parallel must be from 1 to %d", lock.Slots)
 		}
 		labs, err := parseLeaks(*list)
 		if err != nil {

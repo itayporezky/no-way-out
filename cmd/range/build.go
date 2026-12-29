@@ -11,18 +11,12 @@ import (
 
 	"github.com/itayporezky/no-way-out/internal/labfile"
 	"github.com/itayporezky/no-way-out/internal/lifecycle"
-	"github.com/itayporezky/no-way-out/internal/lock"
 	"github.com/itayporezky/no-way-out/internal/sealtest"
 	"github.com/itayporezky/no-way-out/internal/verdict"
 )
 
-const (
-	// spare is how long the login must outlast a build and its test, to delete the lab
-	spare = 5 * time.Minute
-
-	// mostLabs can exist at once. docs/parallel.md says why.
-	mostLabs = lock.Slots
-)
+// spare is how long the login must outlast a build and its test, to delete the lab
+const spare = 5 * time.Minute
 
 // errUnfinished is the problem of every lab until it is over. So it is what the summary says
 // if 'range' gets killed.
