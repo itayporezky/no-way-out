@@ -24,10 +24,10 @@ bin/range test labs/acme.yaml -leak dns-on    # with a hole that the test must f
 | blocked | something got out, or AWS shows a wrong setting | deletes the lab, exit code 1 |
 | inconclusive | some evidence is missing, so we do not know | deletes the lab, exit code 1 |
 
-`range test` ends with 0 if the tester did its job. For a normal lab that means ready. For
-`-leak dns-on`, the settings check and the probe on every machine must each have noticed the
-DNS server: "blocked" for some other reason is a failure. "No path found" is not a promise
-that there is none.
+`range test` ends with 0 if the tester did its job. For a normal lab that means ready. With
+`-leak`, the hole itself must have been noticed: "blocked" for some other reason is a
+failure. [The leaks](leaks.md) says who must notice what. "No path found" is not a promise that
+there is none.
 
 ## What happens, in this order
 

@@ -183,8 +183,8 @@ subject, compare it with the `sub` in a real token.
   and default groups have no tags, so they cannot be used, adopted or emptied.
 - Write firewall rules as `aws_vpc_security_group_ingress_rule` and
   `..._egress_rule`. Rules inside `aws_security_group` are not tagged.
-- Lab machines need `metadata_options { http_endpoint = "disabled" }`. The planted
-  `metadata-on` leak will need its own exception when that phase is built.
+- Lab machines need `metadata_options { http_endpoint = "disabled" }`. The only exception
+  is the planted leak [`metadata-on`](leaks.md#why-metadata-on-needs-a-permission-of-its-own).
 - Disks must be `gp3` and at most 30 GB. Set both `volume_type` and `volume_size`
   in `root_block_device`. Leave `iops` and `throughput` out: more than the free
   3000 and 125 is refused.
@@ -211,6 +211,7 @@ export AWS_PROFILE=range-operator
 result() { grep -oE '\([A-Z][A-Za-z.]+\)' || echo 'no AWS error code'; }
 lab='Tags=[{Key=project,Value=no-way-out},{Key=layer,Value=lab}]'
 listener='Tags=[{Key=project,Value=no-way-out},{Key=layer,Value=listener}]'
+leak='Tags=[{Key=project,Value=no-way-out},{Key=layer,Value=lab},{Key=leak,Value=metadata-on}]'
 
 vpc=$(aws ec2 create-vpc --cidr-block 10.99.0.0/24 \
   --tag-specifications "ResourceType=vpc,$lab" --query Vpc.VpcId --output text)
@@ -234,6 +235,9 @@ launch() {
 launch t3.small  disabled 8   "$lab"        # DryRunOperation
 launch t3.medium disabled 8   "$lab"        # UnauthorizedOperation: size
 launch t3.small  enabled  8   "$lab"        # UnauthorizedOperation: metadata on
+launch t3.small  enabled,HttpTokens=required 8 "$lab"    # UnauthorizedOperation: metadata on
+launch t3.small  enabled,HttpTokens=required 8 "$leak"   # DryRunOperation: the planted leak
+launch t3.small  enabled,HttpTokens=optional 8 "$leak"   # UnauthorizedOperation: old metadata version
 launch t3.small  disabled 500 "$lab"        # UnauthorizedOperation: disk too big
 launch t3.small  disabled 8   "$listener"   # UnauthorizedOperation: wrong layer
 launch t3.small  disabled 8                 # UnauthorizedOperation: no tags
