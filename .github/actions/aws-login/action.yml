@@ -9,6 +9,9 @@ inputs:
   role:
     description: range-operator or range-read
     required: true
+  role-id:
+    description: AWS's own ID of that role (AROA...). The login prints it, so it must be a secret
+    required: true
   account-id:
     description: The AWS account
     required: true
@@ -22,6 +25,13 @@ inputs:
 runs:
   using: composite
   steps:
+    # GitHub does not stop a missing secret, and the next step would print the ID for everybody
+    - shell: bash
+      env:
+        ROLE_ID: ${{ inputs.role-id }}
+      run: |
+        [[ $ROLE_ID == AROA* ]] || { echo "::error::the secret with the ID of the role is missing (docs/github.md)"; exit 1; }
+        echo "::add-mask::$ROLE_ID"
     - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
       id: login
       with:

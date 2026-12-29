@@ -31,13 +31,17 @@ writes `config.local.json`.
 `range-operator` and `range-read` must trust the repository.
 [docs/bootstrap.md](bootstrap.md#letting-github-in-once-the-repository-exists) says how.
 
-Then save three secrets. Nothing is shown on the screen:
+Then save five secrets. Nothing is shown on the screen:
 
 ```bash
 aws sts get-caller-identity --profile range-read --query Account --output text |
   gh secret set AWS_ACCOUNT_ID
 jq -r .state_bucket config.local.json | gh secret set STATE_BUCKET
 jq -r .data_bucket config.local.json | gh secret set DATA_BUCKET
+aws sts get-caller-identity --profile range-read --query UserId --output text |
+  cut -d: -f1 | gh secret set READ_ROLE_ID
+aws sts get-caller-identity --profile range-operator-mfa --query UserId --output text |
+  cut -d: -f1 | gh secret set OPERATOR_ROLE_ID
 gh secret list
 ```
 
@@ -48,7 +52,7 @@ gh secret list
 It does not require a pull request, because only the owner can push, and pushes straight to `main`. Before
 anybody else gets that right, also require a pull request with a review.
 
-The three secrets are not passwords: nobody can log in with them. They are secrets and not variables
+The five secrets are not passwords: nobody can log in with them. They are secrets and not variables
 because GitHub
 [hides secrets in its logs](https://docs.github.com/en/actions/concepts/security/secrets) from
 the first line on, and
@@ -141,7 +145,7 @@ So nothing private may be in them.
 
 | Private | Kept out of the logs by |
 |---|---|
-| account ID, bucket names | they are secrets, so GitHub hides them |
+| account ID, bucket names, the IDs of the two roles | they are secrets, so GitHub hides them |
 | the listener's domain, address and machine | the first step after the login reads and [masks](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#masking-a-value-in-a-log) them |
 | other addresses (such as the runner's own, IPv4 and IPv6), IDs of AWS resources | `scripts/redact.sh`, which knows their form |
 | the AWS keys | the login action masks them |

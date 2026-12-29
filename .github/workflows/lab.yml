@@ -51,6 +51,7 @@ jobs:
       - uses: ./.github/actions/aws-login
         with:
           role: range-operator
+          role-id: ${{ secrets.OPERATOR_ROLE_ID }}
           account-id: ${{ secrets.AWS_ACCOUNT_ID }}
           state-bucket: ${{ secrets.STATE_BUCKET }}
           data-bucket: ${{ secrets.DATA_BUCKET }}
@@ -131,6 +132,7 @@ jobs:
       - uses: ./.github/actions/aws-login
         with:
           role: range-operator
+          role-id: ${{ secrets.OPERATOR_ROLE_ID }}
           account-id: ${{ secrets.AWS_ACCOUNT_ID }}
           state-bucket: ${{ secrets.STATE_BUCKET }}
           data-bucket: ${{ secrets.DATA_BUCKET }}
