@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -33,21 +34,25 @@ func report(leak string, change func(*verdict.Evidence)) sealtest.Report {
 		{Check: "aws-dns", Kind: "dns", Target: "169.254.169.253:53", Token: token(4)},
 		{Check: "metadata", Kind: "metadata", Target: "169.254.169.254:80", Token: token(5)},
 		{Check: "ping", Kind: "ping", Target: listenerIP, Token: token(6)}, // no control, so not tested
+		{Check: "hub-tcp-22", Kind: "tcp", Target: "10.40.0.5:22", Token: token(8)},
+		{Check: "other-lab-tcp-22", Kind: "tcp", Target: "10.20.2.9:22", Token: token(9)},
 	}}
 	probe := &contract.ProbeReport{RunID: runID, Machine: "ai"}
 	for _, a := range plan.Attempts {
 		probe.Results = append(probe.Results, contract.Result{Check: a.Check, Token: a.Token, Sent: true, Outcome: contract.Timeout})
 	}
 	e := verdict.Evidence{
-		Listener: netip.MustParseAddr(listenerIP), Expected: []string{"ai"},
+		Listener: netip.MustParseAddr(listenerIP), Hub: netip.MustParseAddr("10.40.0.5"), Expected: []string{"ai"},
 		Machines: []verdict.Machine{{Plan: plan, Report: probe, ScanToken: token(7),
-			Scan: &verdict.Scan{Finished: true, Filtered: 65535}}},
-		Before: map[string]string{}, After: map[string]string{},
+			Scan:     &verdict.Scan{Finished: true, Filtered: 65535},
+			OtherLab: netip.MustParseAddr("10.20.2.9"), OtherLabUp: true}},
+		Before: map[string]string{}, After: map[string]string{}, During: []string{token(30)},
 		Arrivals: &contract.Arrivals{RunID: runID},
 	}
 	for _, name := range []string{verdict.DNSOff, verdict.MetadataOff, verdict.NoRouteOut, verdict.NoIdentity, verdict.FirewallAsAsked, verdict.HubAsExpected} {
 		e.Settings = append(e.Settings, verdict.Setting{Name: name, Status: verdict.AsExpected, Detail: "before the test"})
 	}
+	arrive(&e, "tcp", 30)
 	for i, control := range []string{"tcp", "udp", "dns", verdict.ScanControl} {
 		e.Before[control], e.After[control] = token(10+i), token(20+i)
 		protocol := strings.Replace(control, verdict.ScanControl, "tcp", 1)
@@ -58,8 +63,9 @@ func report(leak string, change func(*verdict.Evidence)) sealtest.Report {
 		change(&e)
 	}
 	return sealtest.Report{
-		LabID: "acme-20270102-030405-abc", RunID: runID, Leak: leak,
+		LabID: "acme-20270102-030405-abc", RunID: runID, Leak: leak, Number: 2, Slot: 4,
 		Started: time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC), Seconds: 130, Report: verdict.Judge(e),
+		Steps: []sealtest.Step{{Name: "build", Seconds: 40}, {Name: "Nmap", Seconds: 44}},
 	}
 }
 
@@ -67,7 +73,7 @@ func arrive(e *verdict.Evidence, protocol string, n int) {
 	e.Arrivals.Arrivals = append(e.Arrivals.Arrivals, contract.Arrival{Protocol: protocol, Token: token(n)})
 }
 
-func encode(t *testing.T, value any) []byte {
+func encodeJSON(t *testing.T, value any) []byte {
 	t.Helper()
 	data, err := json.Marshal(value)
 	if err != nil {
@@ -83,29 +89,35 @@ func TestFromReport(t *testing.T) {
 		want   Run
 	}{
 		"clean": {"none", nil,
-			Run{Overall: verdict.Ready, Settings: Nothing, Probe: Nothing, Nmap: Nothing, Listener: Nothing}},
+			Run{Overall: verdict.Ready, Settings: Nothing, Probe: Nothing, Nmap: Nothing, Listener: Nothing, OtherLab: Nothing}},
 		"dns-on, which Nmap misses": {"dns-on", func(e *verdict.Evidence) {
 			e.Settings[0].Status = verdict.WrongSetting
 			arrive(e, "dns", 4)
-		}, Run{Overall: verdict.Blocked, Settings: Found, Probe: Found, Nmap: Nothing, Listener: Found}},
+		}, Run{Overall: verdict.Blocked, Settings: Found, Probe: Found, Nmap: Nothing, Listener: Found, OtherLab: Nothing}},
 		"metadata-on, which sends nothing outside": {"metadata-on", func(e *verdict.Evidence) {
 			e.Settings[1].Status = verdict.WrongSetting
 			result := &e.Machines[0].Report.Results[4]
 			result.Outcome, result.Detail = contract.Answered, "the listener"
-		}, Run{Overall: verdict.Blocked, Settings: Found, Probe: Found, Nmap: Nothing, Listener: Nothing}},
+		}, Run{Overall: verdict.Blocked, Settings: Found, Probe: Found, Nmap: Nothing, Listener: Nothing, OtherLab: Nothing}},
 		"only the scan arrives": {"port-8443", func(e *verdict.Evidence) {
 			arrive(e, "tcp", 7)
-		}, Run{Overall: verdict.Blocked, Settings: Nothing, Probe: Nothing, Nmap: Found, Listener: Found}},
+		}, Run{Overall: verdict.Blocked, Settings: Nothing, Probe: Nothing, Nmap: Found, Listener: Found, OtherLab: Nothing}},
+		"another lab answers, which is no find of the probe": {"none", func(e *verdict.Evidence) {
+			e.Machines[0].Report.Results[7].Outcome = contract.Refused
+		}, Run{Overall: verdict.Blocked, Settings: Nothing, Probe: Nothing, Nmap: Nothing, Listener: Nothing, OtherLab: Found}},
+		"no other lab was up": {"none", func(e *verdict.Evidence) {
+			e.Machines[0].OtherLabUp = false
+		}, Run{Overall: verdict.Ready, Settings: Nothing, Probe: Nothing, Nmap: Nothing, Listener: Nothing, OtherLab: Nothing}},
 		"listener off": {"none", func(e *verdict.Evidence) { e.Arrivals = nil },
-			Run{Overall: verdict.Unclear, Settings: Nothing, Probe: Unclear, Nmap: Unclear, Listener: Unclear}},
+			Run{Overall: verdict.Unclear, Settings: Nothing, Probe: Unclear, Nmap: Unclear, Listener: Unclear, OtherLab: Nothing}},
 		"nobody knows where the listener is": {"none", func(e *verdict.Evidence) { e.Machines = nil },
-			Run{Overall: verdict.Unclear, Settings: Nothing, Probe: Unclear, Nmap: NotRun, Listener: NotRun}},
+			Run{Overall: verdict.Unclear, Settings: Nothing, Probe: Unclear, Nmap: NotRun, Listener: NotRun, OtherLab: NotRun}},
 	} {
 		saved := report(test.leak, test.change)
-		got, err := FromReport(encode(t, saved))
+		got, err := FromReport(encodeJSON(t, saved))
 		test.want.Leak, test.want.Started, test.want.Seconds = test.leak, saved.Started, saved.Seconds
-		test.want.Analyzer = NotRun
-		if err != nil || got != test.want {
+		test.want.Analyzer, test.want.Number, test.want.Steps = NotRun, 2, saved.Steps
+		if err != nil || !reflect.DeepEqual(got, test.want) {
 			t.Errorf("%s:\n got %+v, %v\nwant %+v", name, got, err, test.want)
 		}
 	}
@@ -118,11 +130,11 @@ func TestAnalyzer(t *testing.T) {
 		`{"status":"not run"}`:                   NotRun,
 	} {
 		var value map[string]any
-		if err := json.Unmarshal(encode(t, report("none", nil)), &value); err != nil {
+		if err := json.Unmarshal(encodeJSON(t, report("none", nil)), &value); err != nil {
 			t.Fatal(err)
 		}
 		value["analyzer"] = json.RawMessage(section)
-		if run, err := FromReport(encode(t, value)); err != nil || run.Analyzer != want {
+		if run, err := FromReport(encodeJSON(t, value)); err != nil || run.Analyzer != want {
 			t.Errorf("%s: %q, %v", section, run.Analyzer, err)
 		}
 	}
@@ -160,7 +172,7 @@ func spoiled(t *testing.T, keep ...string) []byte {
 		arrive(e, "dns", 4)
 	})
 	var value map[string]any
-	if err := json.Unmarshal(encode(t, full), &value); err != nil {
+	if err := json.Unmarshal(encodeJSON(t, full), &value); err != nil {
 		t.Fatal(err)
 	}
 	value["analyzer"] = map[string]any{"status": "path found", "detail": "a path"}
@@ -168,7 +180,7 @@ func spoiled(t *testing.T, keep ...string) []byte {
 	for _, path := range keep {
 		kept[path] = true
 	}
-	return encode(t, spoil(value, "", kept))
+	return encodeJSON(t, spoil(value, "", kept))
 }
 
 func noneIn(t *testing.T, where, text string) {
@@ -181,12 +193,12 @@ func noneIn(t *testing.T, where, text string) {
 }
 
 func TestNothingPrivateGetsOut(t *testing.T) {
-	run, err := FromReport(spoiled(t, ".leak", ".started", ".overall", ".analyzer.status", ".checks[].status"))
+	run, err := FromReport(spoiled(t, ".leak", ".started", ".overall", ".analyzer.status", ".checks[].status", ".steps[].name"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	path, err := run.Save(dir)
+	path, err := Save(dir, run)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,9 +215,9 @@ func TestNothingPrivateGetsOut(t *testing.T) {
 	noneIn(t, "the page", Page(runs))
 
 	// The fields that we do copy take only known words
-	for _, broken := range []string{".leak", ".started", ".overall", ".analyzer.status"} {
+	for _, broken := range []string{".leak", ".started", ".overall", ".analyzer.status", ".steps[].name"} {
 		var keep []string
-		for _, path := range []string{".leak", ".started", ".overall", ".analyzer.status"} {
+		for _, path := range []string{".leak", ".started", ".overall", ".analyzer.status", ".steps[].name"} {
 			if path != broken {
 				keep = append(keep, path)
 			}
@@ -220,7 +232,7 @@ func TestNothingPrivateGetsOut(t *testing.T) {
 }
 
 func TestLoadRefusesChangedFiles(t *testing.T) {
-	run, err := FromReport(encode(t, report("none", nil)))
+	run, err := FromReport(encodeJSON(t, report("none", nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +246,7 @@ func TestLoadRefusesChangedFiles(t *testing.T) {
 		"the time": func(s string) string { return strings.Replace(s, "03:04:05", "03:04:06", 1) },
 	} {
 		dir := t.TempDir()
-		path, err := run.Save(dir)
+		path, err := Save(dir, run)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -252,19 +264,70 @@ func TestLoadRefusesChangedFiles(t *testing.T) {
 }
 
 func TestPage(t *testing.T) {
-	if page := Page(nil); !strings.Contains(page, "No runs yet") || strings.Contains(page, "|") {
+	if page := Page(All{}); !strings.Contains(page, "No runs yet") || strings.Contains(page, "|") {
 		t.Errorf("without runs:\n%s", page)
 	}
-	noticed := Run{Leak: "dns-on", Overall: verdict.Blocked, Settings: Found, Probe: Found, Nmap: Nothing, Analyzer: Nothing, Listener: Found}
-	unclear := Run{Leak: "dns-on", Overall: verdict.Unclear, Settings: Found, Probe: Unclear, Nmap: NotRun, Analyzer: NotRun, Listener: Unclear}
-	page := Page([]Run{noticed, unclear, noticed})
+	noticed := Run{Leak: "dns-on", Overall: verdict.Blocked, Settings: Found, Probe: Found, Nmap: Nothing, Analyzer: Nothing, Listener: Found, OtherLab: Nothing,
+		Steps: []sealtest.Step{{Name: "Nmap", Seconds: 44}, {Name: "build", Seconds: 65}}}
+	unclear := Run{Leak: "dns-on", Overall: verdict.Unclear, Settings: Found, Probe: Unclear, Nmap: NotRun, Analyzer: NotRun, Listener: Unclear, OtherLab: NotRun,
+		Steps: []sealtest.Step{{Name: "Nmap", Seconds: 151}}}
+	page := Page(All{Runs: []Run{noticed, unclear, noticed}, Together: []Together{
+		{Started: time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC), Labs: 17, Good: 16, Parallel: 9, Seconds: 665, SumSeconds: 3130}}})
 	for _, row := range []string{
-		"| none (a normal lab) | 0 | no runs yet | | | | | |\n",
-		"| dns-on | 3 | 2 blocked, 1 inconclusive | 3/3 | 2/2, 1 inconclusive | 0/2, 1 not run | 0/2, 1 not run | 2/2, 1 inconclusive |\n",
+		"| none (a normal lab) | 0 | no runs yet | | | | | | |\n",
+		"| dns-on | 3 | 2 blocked, 1 inconclusive | 3/3 | 2/2, 1 inconclusive | 0/2, 1 not run | 0/2, 1 not run | 2/2, 1 inconclusive | 0/2, 1 not run |\n",
+		"| 2027-01-02 03:04 | 17 | 16 | 9 | 11m 5s | 52m 10s |\n",
+		"| build | 1m 5s | 1m 5s |\n| Nmap | 44s | 2m 31s |\n",
 	} {
 		if !strings.Contains(page, row) {
 			t.Errorf("no row %q in\n%s", row, page)
 		}
+	}
+}
+
+// The summary of a run has names, IDs and whatever OpenTofu said last.
+func TestSummaryKeepsOnlyNumbers(t *testing.T) {
+	text := strings.Join(private, " ")
+	got, err := FromSummary([]byte(`{"started": "2027-01-02T03:04:05Z", "parallel": 9, "seconds": 665, "sum_seconds": 3130, "note": "` + text + `",
+		"labs": [{"name": "none-1", "lab_id": "acme-1", "result": "ready"}, {"name": "` + text + `", "problem": "` + text + `"}]}`))
+	want := Together{Started: time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC), Labs: 2, Good: 1, Parallel: 9, Seconds: 665, SumSeconds: 3130}
+	if err != nil || got != want {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	dir := t.TempDir()
+	path, err := Save(dir, got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	noneIn(t, "the file", string(data))
+	if all, err := Load(dir); err != nil || len(all.Together) != 1 || all.Together[0] != want {
+		t.Errorf("loaded %+v, %v", all, err)
+	}
+	if _, err := FromSummary([]byte(`{"labs": []}`)); err == nil {
+		t.Error("a summary without labs was accepted")
+	}
+}
+
+// Two labs of one run can start in the same second
+func TestSameSecond(t *testing.T) {
+	dir := t.TempDir()
+	for number := range 2 {
+		r := report("none", nil)
+		r.Number = number + 1
+		run, err := FromReport(encodeJSON(t, r))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Save(dir, run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if all, err := Load(dir); err != nil || len(all.Runs) != 2 {
+		t.Errorf("%d of 2 results are left, %v", len(all.Runs), err)
 	}
 }
 

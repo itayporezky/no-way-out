@@ -35,7 +35,8 @@ const (
 
 // Run is what we publish of one tested lab.
 type Run struct {
-	Leak    string          `json:"leak"` // the hole that was made on purpose, or "none"
+	Leak    string          `json:"leak"`   // the hole that was made on purpose, or "none"
+	Number  int             `json:"number"` // tells labs with the same leak in one run apart
 	Started time.Time       `json:"started"`
 	Seconds int             `json:"seconds"`
 	Overall verdict.Overall `json:"overall"`
@@ -45,20 +46,35 @@ type Run struct {
 	Nmap     Answer `json:"nmap"`
 	Analyzer Answer `json:"aws_analyzer"` // for comparison only, it never changes Overall
 	Listener Answer `json:"listener"`     // did a token of the lab arrive?
+	OtherLab Answer `json:"other_lab"`    // could it reach the hub, or a lab that was up at the same time?
+
+	Steps []sealtest.Step `json:"steps"`
 }
 
 // leaks are all cases, in the order of the table. A test in cmd/range compares them with
 // the leaks that a lab can have.
 var leaks = []string{"none", "dns-on", "metadata-on", "internet-route", "port-8443"}
 
+// steps are all steps that a lab can have, in their order. Some happen at the same time.
+var steps = []string{"build", "settings", "our tokens", "login", "probe", "Nmap", "listener",
+	"settings again", "wait for the AWS analyzer", "delete"}
+
 func (r Run) check() error {
 	if !slices.Contains(leaks, r.Leak) {
 		return errors.New("unknown leak")
 	}
+	if r.Number < 1 {
+		return errors.New("the lab has no number")
+	}
+	for _, step := range r.Steps {
+		if !slices.Contains(steps, step.Name) {
+			return errors.New("unknown step")
+		}
+	}
 	if !slices.Contains([]verdict.Overall{verdict.Ready, verdict.Blocked, verdict.Unclear}, r.Overall) {
 		return errors.New("unknown overall result")
 	}
-	for _, answer := range []Answer{r.Settings, r.Probe, r.Nmap, r.Analyzer, r.Listener} {
+	for _, answer := range []Answer{r.Settings, r.Probe, r.Nmap, r.Analyzer, r.Listener, r.OtherLab} {
 		if !slices.Contains([]Answer{Found, Nothing, Unclear, NotRun}, answer) {
 			return errors.New("unknown answer of a tool")
 		}
@@ -67,7 +83,7 @@ func (r Run) check() error {
 }
 
 func (r Run) fileName() string {
-	return r.Started.UTC().Format("20060102-150405") + "-" + r.Leak + ".json"
+	return fmt.Sprintf("%s-%s-%d.json", r.Started.UTC().Format("20060102-150405"), r.Leak, r.Number)
 }
 
 // FromReport reads a report.json. Its errors never quote the report.
@@ -80,12 +96,14 @@ func FromReport(data []byte) (Run, error) {
 		report.Analyzer.Status = analyzer.NotRun
 	}
 	run := Run{
-		Leak: report.Leak, Started: report.Started.UTC(), Seconds: report.Seconds, Overall: report.Overall,
+		Leak: report.Leak, Number: report.Number, Started: report.Started.UTC(), Seconds: report.Seconds, Overall: report.Overall,
 		Settings: answer(report.Checks, isSetting),
 		Probe:    answer(report.Checks, isProbe),
 		Nmap:     answer(report.Checks, isNmap),
 		Analyzer: Answer(report.Analyzer.Status), // the same words, or check refuses them
 		Listener: answer(report.Checks, isListener),
+		OtherLab: answer(report.Checks, isOtherLab),
+		Steps:    report.Steps,
 	}
 	return run, run.check()
 }
@@ -125,7 +143,13 @@ func isNmap(c verdict.Check) bool {
 	return c.Machine != "" && (c.Name == "nmap" || strings.HasPrefix(c.Name, "to "))
 }
 
-func isProbe(c verdict.Check) bool { return c.Machine != "" && !isNmap(c) }
+// The probe tries these too, but they are no ways out. In the column of the probe, one of
+// them would look like a planted leak that was found.
+func isOtherLab(c verdict.Check) bool {
+	return strings.HasPrefix(c.Name, "hub-tcp-") || strings.HasPrefix(c.Name, "other-lab-tcp-")
+}
+
+func isProbe(c verdict.Check) bool { return c.Machine != "" && !isNmap(c) && !isOtherLab(c) }
 
 // The listener has no checks of its own, but the reasons say where it was the witness. A
 // quote from a lab machine is never at the start of a reason, and it ends in a quote mark.
@@ -133,45 +157,118 @@ func isListener(c verdict.Check) bool {
 	return strings.HasPrefix(c.Reason, "the listener") || strings.HasSuffix(c.Reason, "the listener heard nothing")
 }
 
-func (r Run) encode() ([]byte, error) {
-	data, err := json.MarshalIndent(r, "", "  ")
+// Together is what we publish of one run with several labs at the same time: only numbers.
+type Together struct {
+	Started  time.Time `json:"started"`
+	Labs     int       `json:"labs"`
+	Good     int       `json:"good"`     // labs that ended as they should
+	Parallel int       `json:"parallel"` // the most labs at the same time
+	Seconds  int       `json:"seconds"`
+	// SumSeconds adds up the single labs
+	SumSeconds int `json:"sum_seconds"`
+}
+
+func (t Together) fileName() string {
+	return "test-" + t.Started.UTC().Format("20060102-150405") + ".json"
+}
+
+func (t Together) check() error {
+	if t.Labs < 1 || t.Good < 0 || t.Good > t.Labs || t.Parallel < 1 || t.Seconds < 0 || t.SumSeconds < 0 {
+		return errors.New("these numbers cannot be right")
+	}
+	return nil
+}
+
+// FromSummary reads the runs/test-TIME.json of 'range test'. It has names, IDs and error
+// messages, and none of them is copied.
+func FromSummary(data []byte) (Together, error) {
+	var summary struct {
+		Together
+		Labs []struct {
+			Problem string `json:"problem"`
+		} `json:"labs"`
+	}
+	if json.Unmarshal(data, &summary) != nil {
+		return Together{}, errors.New("this is not a summary of 'range test'")
+	}
+	result := summary.Together
+	result.Started = result.Started.UTC()
+	result.Labs, result.Good = len(summary.Labs), 0
+	for _, lab := range summary.Labs {
+		if lab.Problem == "" {
+			result.Good++
+		}
+	}
+	return result, result.check()
+}
+
+// All is everything that we published, the oldest first.
+type All struct {
+	Runs     []Run
+	Together []Together
+}
+
+// saved is one public file.
+type saved interface {
+	fileName() string
+	check() error
+}
+
+func encode(s saved) ([]byte, error) {
+	data, err := json.MarshalIndent(s, "", "  ")
 	return append(data, '\n'), err
 }
 
-// Save writes one run into the folder and returns the file's path.
-func (r Run) Save(dir string) (string, error) {
-	data, err := r.encode()
+// Save writes one public file into the folder and returns its path.
+func Save(dir string, s saved) (string, error) {
+	data, err := encode(s)
 	if err != nil {
 		return "", err
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	path := filepath.Join(dir, r.fileName())
+	path := filepath.Join(dir, s.fileName())
 	return path, os.WriteFile(path, data, 0o644)
 }
 
-// Load reads all saved runs, the oldest first. These files get published, so each must be
-// exactly what Save writes, without anything extra.
-func Load(dir string) ([]Run, error) {
+// Load reads all saved files. They get published, so each must be exactly what Save writes,
+// without anything extra.
+func Load(dir string) (All, error) {
+	var all All
 	paths, err := filepath.Glob(filepath.Join(dir, "*.json")) // sorted by name, so by time
 	if err != nil {
-		return nil, err
+		return all, err
 	}
-	var runs []Run
 	for _, path := range paths {
-		data, err := os.ReadFile(path)
+		if strings.HasPrefix(filepath.Base(path), "test-") {
+			t, err := load[Together](path)
+			if err != nil {
+				return all, err
+			}
+			all.Together = append(all.Together, t)
+			continue
+		}
+		run, err := load[Run](path)
 		if err != nil {
-			return nil, err
+			return all, err
 		}
-		var run Run
-		if json.Unmarshal(data, &run) != nil || run.check() != nil {
-			return nil, fmt.Errorf("%s is not a saved result", path)
-		}
-		if again, err := run.encode(); err != nil || !bytes.Equal(data, again) || filepath.Base(path) != run.fileName() {
-			return nil, fmt.Errorf("%s was changed after 'range results' wrote it", path)
-		}
-		runs = append(runs, run)
+		all.Runs = append(all.Runs, run)
 	}
-	return runs, nil
+	return all, nil
+}
+
+func load[T saved](path string) (T, error) {
+	var value T
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return value, err
+	}
+	if json.Unmarshal(data, &value) != nil || value.check() != nil {
+		return value, fmt.Errorf("%s is not a saved result", path)
+	}
+	if again, err := encode(value); err != nil || !bytes.Equal(data, again) || filepath.Base(path) != value.fileName() {
+		return value, fmt.Errorf("%s was changed after 'range results' wrote it", path)
+	}
+	return value, nil
 }

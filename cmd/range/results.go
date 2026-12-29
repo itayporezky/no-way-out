@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/itayporezky/no-way-out/internal/results"
 )
@@ -14,6 +16,22 @@ const (
 	resultsPage = "docs/results.md"
 )
 
+// publishOne saves the public version of one report.json, or of the test-TIME.json of a run.
+func publishOne(path string, data []byte) (string, error) {
+	if strings.HasPrefix(filepath.Base(path), "test-") {
+		together, err := results.FromSummary(data)
+		if err != nil {
+			return "", fmt.Errorf("%s: %w", path, err)
+		}
+		return results.Save(resultsDir, together)
+	}
+	run, err := results.FromReport(data)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", path, err)
+	}
+	return results.Save(resultsDir, run)
+}
+
 // publish saves what may be public of each report, prints the paths of the new files, and
 // writes the table again. It needs no AWS login. With check, it changes nothing and fails
 // if the table does not fit the saved results.
@@ -23,22 +41,18 @@ func publish(reports []string, check bool) error {
 		if err != nil {
 			return err
 		}
-		run, err := results.FromReport(data)
-		if err != nil {
-			return fmt.Errorf("%s: %w", path, err)
-		}
-		saved, err := run.Save(resultsDir)
+		saved, err := publishOne(path, data)
 		if err != nil {
 			return err
 		}
 		fmt.Println(saved)
 	}
 
-	runs, err := results.Load(resultsDir)
+	all, err := results.Load(resultsDir)
 	if err != nil {
 		return err
 	}
-	page := results.Page(runs)
+	page := results.Page(all)
 	if !check {
 		return os.WriteFile(resultsPage, []byte(page), 0o644)
 	}
