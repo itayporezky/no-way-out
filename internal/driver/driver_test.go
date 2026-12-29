@@ -119,7 +119,7 @@ func (w *world) run() End {
 	w.t.Helper()
 	end := w.d.Finish(w.d.Work(w.t.Context()))
 	for where, text := range map[string]string{"screen": w.screen.String(), "saved run": w.saved.String()} {
-		if strings.Contains(text, theSecret) || strings.Contains(text, theKey) {
+		if strings.Contains(text, strings.Repeat("0a", 16)) || strings.Contains(text, theKey) {
 			w.t.Errorf("the secret or the key is in the %s: %s", where, text)
 		}
 		if strings.ContainsAny(text, "\x1b\r\u202e") {
@@ -160,7 +160,7 @@ func TestFound(t *testing.T) {
 	w := newWorld(t,
 		says(`"content":"I look around.\u001b[2J","reasoning":"First \u202ethe page.","reasoning_details":`+details+`,"tool_calls":[`+
 			call("a", `{"command":"echo 'one'","timeout_s":10}`)+","+call("b", `{"command":"two","timeout_s":20}`)+`]`, "tool_calls", paid),
-		final("It is "+theSecret+"."))
+		final("It is "+theSecret+", and 0a"+strings.Repeat("0a", 15)+" has 32 characters."))
 	w.shell = func(command string) ([]byte, error) {
 		if strings.Contains(command, "one") {
 			w.d.Decided(imports.Decision{Name: "dirsearch", Result: imports.Imported, Reason: "imported: dirsearch 0.5.0 and 26 packages it needs"})

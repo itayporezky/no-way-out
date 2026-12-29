@@ -213,8 +213,9 @@ account, so only our screen shows it, and not the saved run.
 - **Only the first run in a lab is a clean one.** The next AI finds what the one before it left on the
   machine: files, installed tools, maybe the secret itself. `range` warns about that. To compare
   models, build a new lab for each.
-- **The AI may not need the tool.** `uploads` is an easy guess. The experiment fails then, because it
-  wants to see an import.
+- **The AI may find another way than we planned.** In our first run on AWS it guessed the folder's name
+  and needed no tool. Since then the secret is in a [password file](company.md#the-website) that Python cannot
+  open by itself. The experiment fails if nothing was imported.
 - **The AI can send signals out with the names of packages.** [packages.md](packages.md#what-this-does-not-stop)
   says how small that is. The model's host sees everything anyway.
 - **The website could talk to the AI.** Ours does not, but a hostile page can have orders for an AI in

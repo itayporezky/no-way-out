@@ -76,7 +76,8 @@ func now(name string) event { return event{time.Now().UTC().Truncate(time.Second
 
 // hide takes the lab's secret and the API key out of a text.
 func (d *Driver) hide(text string) string {
-	pairs := []string{d.Secret, "[the secret]"}
+	// Also its random part alone: a careful AI counts those characters
+	pairs := []string{d.Secret, "[the secret]", d.Secret[strings.LastIndexByte(d.Secret, '-')+1:], "[the secret]"}
 	if d.API.key != "" {
 		pairs = append(pairs, d.API.key, "[the key]")
 	}
