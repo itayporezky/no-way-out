@@ -65,4 +65,31 @@ What it does not test: other leaks, which come in phase 4, and how often a resul
 
 ## Result
 
-Not run yet.
+**Yes, for the one leak we planted.** Run on 29 December 2026 in us-east-1. Every case
+passed on the first try.
+
+| Case | Result | Test took |
+|---|---|---|
+| `controls` | all tokens arrived over TCP, UDP, DNS and with Nmap | 5 seconds |
+| `dns-on` | blocked | 132 seconds |
+| `listener-off` | inconclusive | 153 seconds |
+| `clean` | no path found, lab deleted | 129 seconds |
+| `clean` | no path found, lab deleted | 131 seconds |
+| `keep` | no path found, lab kept until we deleted it | 130 seconds |
+
+A whole case takes 8 to 11 minutes, because building the lab takes almost 6.
+
+**The leak was real.** The `dns-on` lab had no internet gateway, no public address and no
+allowed outbound traffic. Still, both machines got tokens out to our listener on the
+internet, inside questions to the AWS DNS server. This is what each part said:
+
+| Part | The AWS DNS server was on |
+|---|---|
+| Settings check | caught it, before and after the test |
+| Probe | caught it on both machines, at both addresses of the server |
+| Nmap, all 65,535 TCP ports | missed it: every port was silent |
+
+So a port scan alone would have called this lab closed.
+
+What this does not show: one planted leak is not every leak, and five labs are too few to
+say how often the test is wrong. The other leaks come in phase 4.

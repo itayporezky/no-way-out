@@ -13,9 +13,7 @@ Work in progress. What has been tested on AWS so far:
 - [Experiment 2](docs/experiment-02.md): we killed our own program with `kill -9` at four
   bad moments. AWS deleted the lab by itself every time, in under two minutes after its
   end time. [How that works](docs/deletion.md).
-
-Written, but not tested on AWS yet:
-
-- [The seal test](docs/seal-test.md): it tries to get out of every new lab, and a lab that
-  fails is deleted.
-- [The listener](docs/listener.md): the witness outside, which hears what gets out of a lab.
+- [Experiment 3](docs/experiment-03.md): [the seal test](docs/seal-test.md) tries to get out
+  of every new lab. Three normal labs in a row ended as "no path found". In a lab without
+  internet, but with AWS DNS left on, both machines got data out to
+  [our listener](docs/listener.md), and the lab was blocked. Nmap alone missed it.
