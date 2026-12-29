@@ -7,14 +7,16 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 )
 
-const machine = "i-0123456789abcdef0"
+const machine = "10.20.3.7"
 
 var keys = aws.Credentials{AccessKeyID: "test-id", SecretAccessKey: "test-secret", SessionToken: "test-token"}
 
@@ -44,7 +46,7 @@ func testLogin(t *testing.T, principal, ca string) *Login {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l, err := newLogin(t.Context(), principal, data, environment(keys))
+	l, err := newLogin(t.Context(), principal, NewEndpoint("eice-0123456789abcdef0", MostTunnels), data, environment(keys))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +59,7 @@ func TestNewLogin(t *testing.T) {
 	install(t, "aws", `echo "$@" >`+seen+`; env >>`+seen+`; cat `+makeCA(t))
 	t.Setenv("AWS_PROFILE", "somebody-else")
 
-	l, err := NewLogin(t.Context(), "listener-export", keys)
+	l, err := NewLogin(t.Context(), "listener-export", NewEndpoint("eice-0123456789abcdef0", 1), keys)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +113,7 @@ func TestNewLoginFails(t *testing.T) {
 		"something else is stored": `echo "not a key"`,
 	} {
 		install(t, "aws", script)
-		l, err := NewLogin(t.Context(), "range", keys)
+		l, err := NewLogin(t.Context(), "range", NewEndpoint("eice-0123456789abcdef0", 1), keys)
 		if err == nil {
 			_ = l.Close()
 			t.Errorf("%s: no error", name)
@@ -133,7 +135,8 @@ func TestRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"|-F|none|", "|ProxyCommand=aws ec2-instance-connect open-tunnel --instance-id %h|",
+		"|-F|none|",
+		"|ProxyCommand=aws ec2-instance-connect open-tunnel --instance-connect-endpoint-id eice-0123456789abcdef0 --private-ip-address %h|",
 		"|-l|range|" + machine + "|sudo probe; echo $x|input",
 	} {
 		if !strings.Contains("|"+string(out), want) {
@@ -187,16 +190,58 @@ func TestHostileMachine(t *testing.T) {
 
 func TestRunRefusesOddNames(t *testing.T) {
 	install(t, "ssh", "exit 0")
-	l := &Login{dir: t.TempDir()}
-	for _, id := range []string{"", "i-1", "i-0123456789abcdef0;id", "-oProxyCommand=id", machine + "\n"} {
-		if _, err := l.Run(t.Context(), id, "range", nil, 10, "x"); err == nil {
-			t.Errorf("instance ID %q was accepted", id)
+	l := &Login{dir: t.TempDir(), through: NewEndpoint("eice-0123456789abcdef0", 1)}
+	if _, err := l.Run(t.Context(), machine, "range", nil, 10, "x"); err != nil {
+		t.Fatalf("the names below must be the only thing that is wrong: %v", err)
+	}
+	for _, address := range []string{"", "i-0123456789abcdef0", "lab", "10.20.3.7;id", "-oProxyCommand=id", machine + "\n",
+		"192.0.2.1", "fd00::1", "10.20.3.0/24"} {
+		if _, err := l.Run(t.Context(), address, "range", nil, 10, "x"); err == nil {
+			t.Errorf("address %q was accepted", address)
 		}
 	}
 	for _, user := range []string{"", "-v", "a b"} {
 		if _, err := l.Run(t.Context(), machine, user, nil, 10, "x"); err == nil {
 			t.Errorf("user %q was accepted", user)
 		}
+	}
+	for _, id := range []string{"", "eice-1;id"} { // empty if nobody knows where the listener is
+		l.through = NewEndpoint(id, 1)
+		if _, err := l.Run(t.Context(), machine, "range", nil, 10, "x"); err == nil {
+			t.Errorf("endpoint %q was accepted", id)
+		}
+	}
+}
+
+// Nine labs share one endpoint, and AWS refuses connection number 21. Whoever is over our
+// own limit waits, and gives up when its time is over.
+func TestLoginsShareTheTunnels(t *testing.T) {
+	const most, machines = 3, 12
+	dir := t.TempDir()
+	// Each "ssh" leaves a file while it runs, and prints how many there are
+	install(t, "ssh", `touch `+dir+`/$$; ls `+dir+` | wc -l; sleep 0.1; rm `+dir+`/$$`)
+	hub := NewEndpoint("eice-0123456789abcdef0", most)
+	labs := []*Login{{dir: t.TempDir(), through: hub}, {dir: t.TempDir(), through: hub}}
+
+	var wait sync.WaitGroup
+	for i := range machines {
+		wait.Go(func() {
+			out, err := labs[i%2].Run(t.Context(), machine, "range", nil, 10, "x")
+			if open, _ := strconv.Atoi(strings.TrimSpace(string(out))); err != nil || open < 1 || open > most {
+				t.Errorf("%d connections are open: %v", open, err)
+			}
+		})
+	}
+	wait.Wait()
+
+	for range most {
+		hub.open <- struct{}{}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	_, err := labs[0].Run(ctx, machine, "range", nil, 10, "x")
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "free tunnel") {
+		t.Errorf("got %v", err)
 	}
 }
 

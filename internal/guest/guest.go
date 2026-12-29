@@ -1,13 +1,16 @@
-// Package guest runs commands on machines that we do not trust, over SSH through their
-// EC2 Instance Connect Endpoint. It uses the same commands and options as
-// scripts/lab-ssh.sh, which were tried on real AWS in experiment 1.
+// Package guest runs commands on machines that we do not trust, over SSH through an EC2
+// Instance Connect Endpoint. It uses the same commands and options as scripts/lab-ssh.sh.
 //
-//	login, err := guest.NewLogin(ctx, "range", keys)
+//	hub := guest.NewEndpoint(book.EndpointID, guest.MostTunnels) // one for the whole process
+//	login, err := guest.NewLogin(ctx, "range", hub, keys)        // one for every lab
 //	defer login.Close()
-//	output, err := login.Run(ctx, instanceID, "range", stdin, 1<<20, "sudo probe")
+//	output, err := login.Run(ctx, "10.20.3.7", "range", stdin, 1<<20, "sudo probe")
 //
 // The principal says where a certificate works: "range" on lab machines,
-// "listener-export" on the listener. One run needs one Login of each kind.
+// "listener-export" on the listener.
+//
+// Every lab needs a Login of its own. A login remembers the host key behind each address and
+// insists on it, and the next lab in the same slot has the same addresses with new keys.
 //
 // A machine may lie, print without end, or never answer. So Run has a limit for size and
 // time, and gives back output only if everything went well. That output is still the
@@ -19,6 +22,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -36,17 +40,35 @@ const (
 	maxTime = 20 * time.Minute
 )
 
-// Login is one key and one certificate, for one run. Close deletes them.
+// MostTunnels is how many connections this process opens through the hub at once: one for
+// each machine of nine labs. AWS allows 20 for each endpoint, so two are left for a human:
+// https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/eice-quotas.html
+const MostTunnels = 18
+
+// Endpoint is a tunnel endpoint that several logins share.
+type Endpoint struct {
+	id   string
+	open chan struct{} // holds one entry for each open connection, and is full at the limit
+}
+
+// NewEndpoint allows at most that many connections at once through the endpoint. The next
+// one waits.
+func NewEndpoint(id string, most int) *Endpoint {
+	return &Endpoint{id: id, open: make(chan struct{}, most)}
+}
+
+// Login is one key and one certificate, for one lab. Close deletes them.
 type Login struct {
-	dir   string
-	env   []string
-	proxy string // connects to a machine's port 22. Only tests replace it.
+	dir     string
+	env     []string
+	through *Endpoint
+	proxy   string // connects to a machine's port 22. Only tests replace it.
 }
 
 // NewLogin makes a key and signs it with the CA key from Parameter Store. The AWS keys
 // are passed on to every command, so that no profile can take over: a profile stops
 // handing out keys 15 minutes before the session ends, or asks for an MFA code.
-func NewLogin(ctx context.Context, principal string, keys aws.Credentials) (*Login, error) {
+func NewLogin(ctx context.Context, principal string, through *Endpoint, keys aws.Credentials) (*Login, error) {
 	env := environment(keys)
 	ca, err := run(ctx, job{env: env, maxOutput: 16 << 10, args: []string{
 		"aws", "ssm", "get-parameter", "--name", "/no-way-out/ssh-ca",
@@ -54,16 +76,17 @@ func NewLogin(ctx context.Context, principal string, keys aws.Credentials) (*Log
 	if err != nil {
 		return nil, fmt.Errorf("read the SSH signing key: %w", err)
 	}
-	return newLogin(ctx, principal, ca, env)
+	return newLogin(ctx, principal, through, ca, env)
 }
 
-func newLogin(ctx context.Context, principal string, ca []byte, env []string) (_ *Login, err error) {
+func newLogin(ctx context.Context, principal string, through *Endpoint, ca []byte, env []string) (_ *Login, err error) {
 	// /dev/shm is memory, so the key never reaches a disk. Only this user may look in.
 	dir, err := os.MkdirTemp("/dev/shm", "range-login-")
 	if err != nil {
 		return nil, err
 	}
-	l := &Login{dir: dir, env: env, proxy: "aws ec2-instance-connect open-tunnel --instance-id %h"}
+	l := &Login{dir: dir, env: env, through: through,
+		proxy: "aws ec2-instance-connect open-tunnel --instance-connect-endpoint-id " + through.id + " --private-ip-address %h"}
 	defer func() {
 		if err != nil {
 			_ = l.Close()
@@ -100,20 +123,31 @@ func (l *Login) key() string { return filepath.Join(l.dir, "key") }
 // Close deletes the key, the certificate and the host keys we saw.
 func (l *Login) Close() error { return os.RemoveAll(l.dir) }
 
-// ssh puts the ID into the proxy command, which a shell runs
+// A shell runs the proxy command, which has the endpoint's ID and the address in it
 var (
-	instancePattern = regexp.MustCompile(`^i-[0-9a-f]{8,17}$`)
+	endpointPattern = regexp.MustCompile(`^eice-[0-9a-f]{8,17}$`)
 	userPattern     = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 )
 
-// Run runs one command on a machine and returns what it printed. It fails, without any
-// output, if the command failed, printed more than maxOutput bytes, or took too long.
-func (l *Login) Run(ctx context.Context, instanceID, user string, stdin []byte, maxOutput int, command string) ([]byte, error) {
-	if !instancePattern.MatchString(instanceID) || !userPattern.MatchString(user) {
-		return nil, fmt.Errorf("%q and %q are not an instance ID and a user", instanceID, user)
+// Run runs one command on the machine with this private IPv4 address and returns what it
+// printed. It fails, without any output, if the command failed, printed more than maxOutput
+// bytes, or took too long. The time also counts while it waits for a free tunnel.
+func (l *Login) Run(ctx context.Context, address, user string, stdin []byte, maxOutput int, command string) ([]byte, error) {
+	if ip, err := netip.ParseAddr(address); err != nil || !ip.Is4() || !ip.IsPrivate() || !userPattern.MatchString(user) {
+		return nil, fmt.Errorf("%q and %q are not a private IPv4 address and a user", address, user)
+	}
+	if !endpointPattern.MatchString(l.through.id) {
+		return nil, fmt.Errorf("%q is not the ID of a tunnel endpoint", l.through.id)
 	}
 	ctx, cancel := context.WithTimeout(ctx, maxTime)
 	defer cancel()
+
+	select {
+	case l.through.open <- struct{}{}:
+		defer func() { <-l.through.open }()
+	case <-ctx.Done():
+		return nil, fmt.Errorf("%s: waiting for a free tunnel: %w", address, context.Cause(ctx))
+	}
 
 	output, err := run(ctx, job{env: l.env, stdin: stdin, maxOutput: maxOutput, args: []string{"ssh",
 		"-F", "none", // skip our own ssh settings and the system's
@@ -124,7 +158,7 @@ func (l *Login) Run(ctx context.Context, instanceID, user string, stdin []byte, 
 		"-o", "BatchMode=yes", // fail instead of asking a question
 
 		// Trust the host key we see first, then insist on it for as long as this login
-		// lives. The instance ID stands in for the host name.
+		// lives.
 		"-o", "StrictHostKeyChecking=accept-new",
 		"-o", "UserKnownHostsFile=" + filepath.Join(l.dir, "known_hosts"),
 		"-o", "GlobalKnownHostsFile=none",
@@ -135,9 +169,9 @@ func (l *Login) Run(ctx context.Context, instanceID, user string, stdin []byte, 
 		"-o", "ServerAliveInterval=15",
 
 		"-o", "ProxyCommand=" + l.proxy,
-		"-l", user, instanceID, command}})
+		"-l", user, address, command}})
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", instanceID, err)
+		return nil, fmt.Errorf("%s: %w", address, err)
 	}
 	return output, nil
 }

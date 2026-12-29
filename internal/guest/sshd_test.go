@@ -23,16 +23,16 @@ func TestRealSSH(t *testing.T) {
 		l.proxy = "docker exec -i " + container + " /usr/sbin/sshd -i -f /etc/ssh/" + config
 		return l
 	}
-	const listener = "i-0fedcba9876543210"
-	run := func(l *Login, id, user, input, command string) (string, error) {
+	const listener = "10.30.0.5"
+	run := func(l *Login, address, user, input, command string) (string, error) {
 		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 		defer cancel()
-		out, err := l.Run(ctx, id, user, []byte(input), 1<<20, command)
+		out, err := l.Run(ctx, address, user, []byte(input), 1<<20, command)
 		return string(out), err
 	}
-	refused := func(t *testing.T, l *Login, id, user string) {
+	refused := func(t *testing.T, l *Login, address, user string) {
 		t.Helper()
-		out, err := run(l, id, user, "", "echo in")
+		out, err := run(l, address, user, "", "echo in")
 		// A broken tunnel fails too, and would prove nothing
 		if err == nil || !strings.Contains(err.Error(), "Permission denied (publickey)") {
 			t.Errorf("got %q, %v", out, err)
@@ -104,7 +104,7 @@ func TestRealSSH(t *testing.T) {
 	})
 
 	// Last, because it changes the machine
-	t.Run("a machine that is swapped", func(t *testing.T) {
+	t.Run("another machine with the same address", func(t *testing.T) {
 		if out, err := exec.Command("docker", "exec", box, "sh", "-c", "rm /etc/ssh/ssh_host_* && ssh-keygen -A").CombinedOutput(); err != nil {
 			t.Fatalf("%v: %s", err, out)
 		}
@@ -113,7 +113,7 @@ func TestRealSSH(t *testing.T) {
 			t.Errorf("got %q, %v", out, err)
 		}
 		if out, err := run(login("range", ca, box, "machine.conf"), machine, "range", "", "echo in"); err != nil || out != "in\n" {
-			t.Errorf("a new login must work: got %q, %v", out, err)
+			t.Errorf("the login of the next lab in this slot must work: got %q, %v", out, err)
 		}
 	})
 }

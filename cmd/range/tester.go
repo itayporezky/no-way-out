@@ -44,10 +44,13 @@ func newTester(ctx context.Context, s *session) (*tester, error) {
 	if err := t.laptop.Prepare(ctx); err != nil {
 		return nil, err
 	}
-	if t.guest, err = guest.NewLogin(ctx, "range", s.keys); err != nil {
+	// Until the merge with the other parts, nobody reads the two address books here. An
+	// endpoint without an ID refuses every login, so a lab can then only be inconclusive.
+	unknown := guest.NewEndpoint("", guest.MostTunnels)
+	if t.guest, err = guest.NewLogin(ctx, "range", unknown, s.keys); err != nil {
 		return nil, err
 	}
-	if t.witness, err = guest.NewLogin(ctx, "listener-export", s.keys); err != nil {
+	if t.witness, err = guest.NewLogin(ctx, "listener-export", unknown, s.keys); err != nil {
 		return nil, errors.Join(err, t.guest.Close())
 	}
 	return t, nil
