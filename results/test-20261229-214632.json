@@ -1,0 +1,10 @@
+{
+  "started": "2026-12-29T21:46:32Z",
+  "finished": true,
+  "labs": 17,
+  "good": 17,
+  "not_tested": {},
+  "parallel": 6,
+  "seconds": 595,
+  "sum_seconds": 3287
+}

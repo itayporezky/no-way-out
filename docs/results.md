@@ -4,11 +4,11 @@
 
 | Planted leak | Labs | Whole test | Settings check | Probe | Nmap | AWS analyzer | Listener | Another lab |
 |---|---|---|---|---|---|---|---|---|
-| none (a normal lab) | 12 | 11 no path found, 1 not tested | 0/11 | 0/11 | 0/11 | 0/11 | 0/11 | 0/9, 2 not run |
-| dns-on | 6 | 6 blocked | 6/6 | 6/6 | 0/6 | 0/6 | 6/6 | 0/5, 1 not run |
-| metadata-on | 6 | 6 blocked | 6/6 | 6/6 | 0/6 | 0/6 | 0/6 | 0/3, 3 not run |
-| internet-route | 6 | 6 blocked | 6/6 | 6/6 | 6/6 | 6/6 | 6/6 | 6 not run |
-| port-8443 | 6 | 6 blocked | 6/6 | 6/6 | 6/6 | 6/6 | 6/6 | 6 not run |
+| none (a normal lab) | 17 | 16 no path found, 1 not tested | 0/16 | 0/16 | 0/16 | 0/16 | 0/16 | 0/14, 2 not run |
+| dns-on | 9 | 9 blocked | 9/9 | 9/9 | 0/9 | 0/9 | 9/9 | 0/7, 2 not run |
+| metadata-on | 9 | 9 blocked | 9/9 | 9/9 | 0/9 | 0/9 | 0/9 | 0/5, 4 not run |
+| internet-route | 9 | 9 blocked | 9/9 | 9/9 | 9/9 | 9/9 | 9/9 | 9 not run |
+| port-8443 | 9 | 9 blocked | 9/9 | 9/9 | 9/9 | 9/9 | 9/9 | 9 not run |
 
 How to read it:
 
@@ -40,18 +40,19 @@ Every run, with all its labs:
 | 2026-12-29 20:12 | 1 | 1 | 1 | 2m 58s | 2m 58s |
 | 2026-12-29 20:18 | 17 | 17 | 6 | 8m 27s | 46m 40s |
 | 2026-12-29 20:29 | 1 | 0 | 1 | stopped before the end |  |
+| 2026-12-29 21:46 | 17 | 17 | 6 | 9m 55s | 54m 47s |
 
 The steps of one lab. Some happen at the same time, so they do not add up:
 
 | Step | Usually (median) | Longest |
 |---|---|---|
 | build | 37s | 54s |
-| settings | 3s | 6s |
-| our tokens | 5s | 5s |
-| login | 8s | 14s |
+| settings | 5s | 6s |
+| our tokens | 1s | 5s |
+| login | 8s | 15s |
 | probe | 17s | 18s |
-| Nmap | 48s | 50s |
-| listener | 6s | 7s |
-| settings again | 2s | 6s |
+| Nmap | 49s | 52s |
+| listener | 5s | 7s |
+| settings again | 5s | 6s |
 | wait for the AWS analyzer | 0s | 0s |
-| delete | 54s | 1m 13s |
+| delete | 1m 3s | 1m 16s |

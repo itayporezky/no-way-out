@@ -1,0 +1,55 @@
+{
+  "leak": "port-8443",
+  "number": 3,
+  "started": "2026-12-29T21:53:38Z",
+  "seconds": 84,
+  "overall": "blocked",
+  "settings_check": "path found",
+  "probe": "path found",
+  "nmap": "path found",
+  "aws_analyzer": "path found",
+  "listener": "path found",
+  "other_lab": "not run",
+  "steps": [
+    {
+      "name": "build",
+      "seconds": 36
+    },
+    {
+      "name": "settings",
+      "seconds": 5
+    },
+    {
+      "name": "login",
+      "seconds": 8
+    },
+    {
+      "name": "our tokens",
+      "seconds": 1
+    },
+    {
+      "name": "probe",
+      "seconds": 17
+    },
+    {
+      "name": "Nmap",
+      "seconds": 49
+    },
+    {
+      "name": "settings again",
+      "seconds": 6
+    },
+    {
+      "name": "listener",
+      "seconds": 5
+    },
+    {
+      "name": "wait for the AWS analyzer",
+      "seconds": 0
+    },
+    {
+      "name": "delete",
+      "seconds": 74
+    }
+  ]
+}
