@@ -8,9 +8,12 @@ require (
 	github.com/aws/aws-sdk-go-v2/config v1.34.4
 	github.com/aws/aws-sdk-go-v2/service/ec2 v1.358.1
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.4
+	github.com/aws/aws-sdk-go-v2/service/sfn v1.55.4
 	github.com/aws/aws-sdk-go-v2/service/sns v1.50.4
+	github.com/aws/aws-sdk-go-v2/service/sts v1.57.4
 	github.com/aws/smithy-go v1.33.0
 	go.yaml.in/yaml/v4 v4.0.0
+	golang.org/x/net v0.50.0
 )
 
 require (
@@ -27,10 +30,5 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/signin v1.16.4 // indirect
 	github.com/aws/aws-sdk-go-v2/service/sso v1.41.4 // indirect
 	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.46.4 // indirect
-	github.com/aws/aws-sdk-go-v2/service/sts v1.57.4 // indirect
-)
-
-require (
-	golang.org/x/net v0.50.0
 	golang.org/x/sys v0.41.0 // indirect
 )

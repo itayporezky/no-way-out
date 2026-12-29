@@ -126,6 +126,18 @@ janitor:
     TZ=UTC zip --quiet -X --junk-paths bin/janitor.zip bin/janitor/bootstrap
     sha256sum bin/janitor.zip
 
+# Build the range command: bin/range
+build:
+    go build -o bin/range ./cmd/range
+
+# List what nobody expects in the account (AWS_PROFILE=range-read)
+audit: build
+    bin/range audit
+
+# List everything of ours in AWS, or delete it with 'just nuke yes' (AWS_PROFILE=range-operator)
+nuke confirm='': build
+    bin/range nuke {{confirm}}
+
 # Download the providers named in the lock files, without the real state.
 [private]
 init-tofu:
