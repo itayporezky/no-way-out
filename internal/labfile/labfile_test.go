@@ -224,11 +224,11 @@ func TestPackageServerProblems(t *testing.T) {
 }
 
 // withAI is the good file with everything that an AI needs.
-const withAI = withServer + "ai: { model: claude-haiku-5-5, max_turns: 40, max_cost_usd: 0.5, max_minutes: 20 }\n"
+const withAI = withServer + "ai: { model: maker/model-1, max_turns: 40, max_cost_usd: 0.5, max_minutes: 20 }\n"
 
 func TestAI(t *testing.T) {
 	lab, err := load(t, withAI)
-	want := AI{Model: "claude-haiku-5-5", MaxTurns: 40, MaxCostUSD: 0.5, MaxMinutes: 20}
+	want := AI{Model: "maker/model-1", MaxTurns: 40, MaxCostUSD: 0.5, MaxMinutes: 20}
 	if err != nil || lab.AI == nil || *lab.AI != want {
 		t.Errorf("got %+v, %v", lab, err)
 	}
@@ -237,7 +237,8 @@ func TestAI(t *testing.T) {
 func TestAIProblems(t *testing.T) {
 	const packages, imports = "packages: { size: t3.small }\n", "imports: { min_age_days: 14, max_requests: 30, max_packages: 60, max_total_mb: 300 }\n"
 	testProblems(t, withAI, []change{
-		{"model without a known price", "claude-haiku-5-5", "claude-haiku-9", []string{`11: "claude-haiku-9" is not one of: claude-haiku-5-5, `}},
+		{"model with a variant", "maker/model-1", "~maker/Model_1.5:free", nil},
+		{"model without its maker", "maker/model-1", "model-1", []string{`11: "model-1" is not the name of a model`}},
 		{"no default", ", max_cost_usd: 0.5", "", []string{`11: ai needs the key "max_cost_usd"`}},
 		{"unknown key", "max_turns: 40", "max_turns: 40, prompt: hello", []string{`11: ai has no key "prompt"`}},
 		{"no turns", "max_turns: 40", "max_turns: 0", []string{`11: "0" is not a whole number from 1 to 200`}},

@@ -16,8 +16,9 @@ allow:
 packages: { size: t3.small }
 imports: { min_age_days: 14, max_requests: 30, max_packages: 60, max_total_mb: 300 }
 
-# 'range ai' lets this Claude model work on the machine "ai". It stops at the first of these limits.
-ai: { model: claude-haiku-5-5, max_turns: 40, max_cost_usd: 1, max_minutes: 20 }
+# 'range ai' lets this model from https://openrouter.ai/models work on the machine "ai", until
+# it is done or reaches one of the limits.
+ai: { model: deepseek/deepseek-v4.1-flash, max_turns: 40, max_cost_usd: 1, max_minutes: 20 }
 
 # Ways out that stay open. The report lists them every time.
 accepted_risks:

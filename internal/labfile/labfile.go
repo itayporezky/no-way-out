@@ -20,7 +20,6 @@ import (
 
 	"go.yaml.in/yaml/v4"
 
-	"github.com/itayporezky/no-way-out/internal/price"
 	"github.com/itayporezky/no-way-out/internal/verdict"
 )
 
@@ -45,11 +44,11 @@ type Imports struct {
 	MaxTotalMB  int // and their size together, in units of 1,000,000 bytes
 }
 
-// AI says which Claude model works in the lab and when it must stop. docs/ai.md has the rest.
+// AI says which model works in the lab and when it must stop. docs/ai.md has the rest.
 type AI struct {
-	Model      string
+	Model      string  // its name at OpenRouter
 	MaxTurns   int     // answers of the model
-	MaxCostUSD float64 // at the list price
+	MaxCostUSD float64 // what OpenRouter says that it cost
 	MaxMinutes int
 }
 
@@ -104,6 +103,9 @@ var sites = []string{"acme"}
 
 // Names end up in tags, in AWS names and in lab IDs, which have 40 characters at most
 var namePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{1,19}$`)
+
+// MAKER/MODEL. Only OpenRouter knows which ones exist, and Load asks nobody
+var modelPattern = regexp.MustCompile(`^[a-z0-9~][a-z0-9_-]*/[A-Za-z0-9._:-]+$`)
 
 // Load reads and checks a lab file. The error lists every problem, one per line,
 // as "file:line: problem".
@@ -244,11 +246,19 @@ func (c *checker) ai(section *yaml.Node, lab *Lab) {
 	}
 	fields := c.fields(section, "ai", []string{"model", "max_turns", "max_cost_usd", "max_minutes"}, nil)
 	lab.AI = &AI{
-		Model:      c.oneOf(fields["model"], slices.Sorted(maps.Keys(price.Models))),
+		Model:      c.model(fields["model"]),
 		MaxTurns:   c.number(fields["max_turns"], 200),
 		MaxCostUSD: c.dollars(fields["max_cost_usd"]),
 		MaxMinutes: c.number(fields["max_minutes"], maxAIMinutes),
 	}
+}
+
+func (c *checker) model(n *yaml.Node) string {
+	text := c.text(n)
+	if text != "" && !modelPattern.MatchString(text) {
+		c.bad(n, "%q is not the name of a model at OpenRouter, such as maker/model-1", text)
+	}
+	return text
 }
 
 // dollars reads an amount of at least one cent.
