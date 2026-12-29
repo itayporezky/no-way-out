@@ -29,8 +29,11 @@ bin/range ai LAB_ID -model openai/gpt-6-luna        # another model for this run
 
 It starts only after the same checks as [`range imports`](packages.md#the-command), with the same
 code: our report says ready and names no leak, the lab still exists, and AWS shows the right
-settings at this moment. It also does the work of `range imports` while the AI works. So do not
-start both.
+settings at this moment. Right after that it logs in to every machine once. From then on it accepts only
+these machines' SSH host keys, so it cannot end up in a newer, untested lab at the same addresses.
+
+It also does the work of `range imports` while the AI works. So do not start both. The window should be
+at least 132 columns wide.
 
 ## In the lab file
 
@@ -94,6 +97,11 @@ request it works out the worst case, and stops if that could go over the limit:
 - One gap: `max_price` limits the price of the prompt and of the answer, and not what a host takes for
   writing its cache. The worst case has that price as the list shows it, times 3. A host that takes more
   could cost more than we worked out.
+- A host's price for each request counts too, three times like the others.
+- An OpenRouter account can switch on a web search for all its requests. That would cost extra, and the AI
+  would have the internet after all. So every request switches it off (`plugins`). An account setting
+  with "Prevent overrides" is stronger than that: leave it off.
+- The limit is for one run. A second `range ai` in the same lab starts from zero.
 - An answer without a cost, or a connection that broke, counts as the worst case. The end of the run
   says how much of the sum is such a guess.
 
@@ -165,7 +173,8 @@ piece: a command that turns the secret around or cuts it up would get past. **Re
 before you publish it.** The file `secret.txt` next to it has the real one.
 
 All text from the lab and from the AI is hostile for our terminal: it could move the cursor or hide
-lines. So everything loses its escape codes, control characters and invisible characters first.
+lines. So everything loses its escape codes, control characters and invisible characters first. Long
+lines are cut, because what the terminal wraps could look like a line of ours.
 
 ## The key
 
@@ -191,9 +200,10 @@ request. An OpenRouter account has settings for it.
 
 So there must be nothing in it that matters. It has a made-up company, a secret that opens nothing,
 private addresses of the lab, and names of public packages. It has no account ID, no bucket name, no
-address of our listener and no key: the machines of the lab do not know any of these. If an SSH
-connection breaks, the AI only hears that it broke. The reason can name things in our account, so only our
-screen shows it.
+address of our listener and no key. The machines of the lab never get these, with one exception: the
+seal test ran with the listener's address, and logs that only root may read can still have it. The AI is not
+root. If an SSH connection breaks, the AI only hears that it broke. The reason can name things in our
+account, so only our screen shows it, and not the saved run.
 
 ## What this does not show
 
@@ -236,6 +246,7 @@ the screen and in the saved run.
   [choice of the host](https://openrouter.ai/docs/guides/routing/provider-selection.md),
   [errors](https://openrouter.ai/docs/api_reference/errors-and-debugging.md),
   [limits](https://openrouter.ai/docs/api_reference/limits.md),
+  [plugins that an account switches on](https://openrouter.ai/docs/guides/features/plugins.md),
   [tool calls](https://openrouter.ai/docs/guides/features/tool-calling.md)
 - [The library's rule for Go versions](https://github.com/openai/openai-go/blob/main/GO_VERSION_POLICY.md):
   it needs Go 1.26, so this project does too
