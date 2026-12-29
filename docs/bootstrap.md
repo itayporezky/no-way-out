@@ -8,7 +8,7 @@ email. After that, only `range-admin` changes it.
 |---|---|---|---|
 | `range-read` | owner, GitHub `main` | see EC2 settings and this project's buckets, roles and budget, and read data files | 1 hour |
 | `range-operator` | owner with MFA, GitHub `main` | build and delete labs and images | 1 hour, GitHub 2 hours |
-| `range-admin` | owner with MFA | everything (bootstrap, control, listener) | 1 hour |
+| `range-admin` | owner with MFA | everything (bootstrap, control, listener, hub) | 1 hour |
 
 `range-admin` is not limited. That is the price of never going back to root.
 
@@ -198,7 +198,8 @@ subject, compare it with the `sub` in a real token.
 - Store state and data under `lab/` or `image/`.
 
 What the role needs for [AWS's network analyzer](analyzer.md) is in a second policy,
-`analyzer_policy.tf`.
+`analyzer_policy.tf`. It cannot make or open a tunnel endpoint with the rights of this layer:
+[the hub](hub.md) and [the listener](listener.md) each have one, and give the right to use it.
 
 The timer, its Lambda and their permissions are not here. They arrive with the
 phase that builds them.
@@ -306,7 +307,7 @@ aws ec2 delete-vpc --vpc-id "$vpc"
 
 ## Remove everything
 
-Destroy the lab, listener and control layers first. The base images were made by a
+Destroy the labs, then the hub, listener and control layers first. The base images were made by a
 script, so OpenTofu does not know about them. Delete them and their snapshots:
 
 ```bash
