@@ -140,9 +140,13 @@ janitor:
     TZ=UTC zip --quiet -X --junk-paths bin/janitor.zip bin/janitor/bootstrap
     sha256sum bin/janitor.zip
 
-# Build the range command: bin/range
+# The probe is static and small, because it goes through a slow tunnel to machines that
+# cannot install anything.
+
+# Build the range command, and the probe that it sends into labs: bin/range, bin/probe
 build:
     go build -o bin/range ./cmd/range
+    CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o bin/probe ./cmd/probe
 
 # List what nobody expects in the account (AWS_PROFILE=range-read)
 audit: build
