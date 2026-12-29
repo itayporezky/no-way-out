@@ -12,6 +12,8 @@ import (
 	"os"
 	"os/signal"
 	"regexp"
+	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -19,17 +21,21 @@ import (
 const usage = `usage:
   range create FILE [-expires-in 40m]  build a lab and look for ways out. Keep it only if
                                        there is no path found. It deletes itself later
-  range test FILE [-leak NAME] [-expires-in 45m]
-                                       the same, but always delete the lab. With a leak made
-                                       on purpose, succeed only if the test finds it. NAME is
-                                       dns-on, metadata-on, internet-route or port-8443
+  range test FILE [-leak LIST] [-parallel 9] [-expires-in 45m]
+                                       build labs at the same time, test and delete them.
+                                       LIST is such as none:5,dns-on:3 and says how many.
+                                       none is a normal lab, and the others have a leak made on
+                                       purpose, which the test must find: dns-on, metadata-on,
+                                       internet-route or port-8443. -parallel is the most labs
+                                       at once
   range check-listener                 see if the listener outside hears this computer
   range delete [LAB_ID]                delete a lab now, without LAB_ID the active one
   range status                         the active lab, its time left, and what exists
   range audit [-save-baseline]         list what nobody expects in the account
   range nuke [yes]                     list everything of ours, or delete it with 'yes'
-  range results [-check] [REPORT...]   save what may be public of these report.json files, and
-                                       write docs/results.md. -check: is that file up to date?
+  range results [-check] [REPORT...]   save what may be public of these report.json and
+                                       test-TIME.json files, and write docs/results.md.
+                                       -check: is that file up to date?
 
 create, test, check-listener, delete and nuke yes need AWS_PROFILE=range-operator. audit
 needs range-read, and range-admin to save the baseline. status and a plain nuke work with
@@ -80,10 +86,12 @@ func run(ctx context.Context, args []string) error {
 		}
 		ctx, stop := catchCtrlC(ctx)
 		defer stop()
-		return build(ctx, order{file: words[0], expiresIn: *expiresIn, keep: true})
+		return build(ctx, order{file: words[0], expiresIn: *expiresIn, keep: true,
+			labs: []planned{{leak: "none", number: 1}}, parallel: 1})
 
 	case "test":
-		leak := flags.String("leak", "none", "")
+		list := flags.String("leak", "none", "")
+		parallel := flags.Int("parallel", mostLabs, "")
 		expiresIn := flags.Duration("expires-in", 0, "")
 		words, err := parse(flags, args, 1)
 		if err != nil {
@@ -95,15 +103,16 @@ func run(ctx context.Context, args []string) error {
 		if *expiresIn < 0 {
 			return badInput("-expires-in cannot be negative")
 		}
-		if _, known := leaks[*leak]; !known && *leak != "none" {
-			return badInput("-leak can only be none, %s", leakNames())
+		if *parallel < 1 || *parallel > mostLabs {
+			return badInput("-parallel must be from 1 to %d", mostLabs)
 		}
-		if *leak == "none" {
-			*leak = ""
+		labs, err := parseLeaks(*list)
+		if err != nil {
+			return err
 		}
 		ctx, stop := catchCtrlC(ctx)
 		defer stop()
-		return build(ctx, order{file: words[0], expiresIn: *expiresIn, leak: *leak})
+		return build(ctx, order{file: words[0], expiresIn: *expiresIn, labs: labs, parallel: *parallel})
 
 	case "check-listener":
 		if _, err := parse(flags, args, 0); err != nil {
@@ -198,13 +207,40 @@ func parse(flags *flag.FlagSet, args []string, most int) ([]string, error) {
 
 var labIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{2,39}$`)
 
-// newLabID is unique, because AWS refuses a timer name that was used before. A lab
-// name has at most 20 characters, so the ID has at most 40.
+// labNumber starts anywhere and then counts, so this process never uses one twice.
+var labNumber = func() *atomic.Uint32 {
+	number := &atomic.Uint32{}
+	number.Store(rand.Uint32())
+	return number
+}()
+
+// newLabID is unique, because AWS refuses a timer name that was used before, and because two
+// labs with the same ID would share one timer. Only three characters fit after the time: a
+// lab name has at most 20 characters and an ID at most 40. If they were random each time, 9
+// labs in the same second would share one in 1 of 100 runs.
 func newLabID(name string, now time.Time) string {
-	return fmt.Sprintf("%s-%s-%03x", name, now.UTC().Format("20060102-150405"), rand.IntN(0x1000))
+	return fmt.Sprintf("%s-%s-%03x", name, now.UTC().Format("20060102-150405"), labNumber.Add(1)%0x1000)
 }
 
-// log prints one line with the time. Tests and people follow a run by these lines.
-func log(format string, args ...any) {
-	fmt.Printf("%s  %s\n", time.Now().Format("15:04:05"), fmt.Sprintf(format, args...))
+// logger prints one event.
+type logger func(format string, args ...any)
+
+// log is for what is not about one lab.
+var log = named("")
+
+// named returns a logger that puts the time and a lab's name in front of every line, so
+// that ten labs at once stay readable. Tests and people follow a run by these lines.
+func named(lab string) logger {
+	return func(format string, args ...any) {
+		// One write for everything, so another lab's lines cannot land in the middle
+		fmt.Print(lines(time.Now(), lab, fmt.Sprintf(format, args...)))
+	}
+}
+
+func lines(now time.Time, lab, text string) string {
+	start := now.Format("15:04:05") + "  "
+	if lab != "" {
+		start += fmt.Sprintf("%-16s  ", lab) // as long as internet-route-1
+	}
+	return start + strings.ReplaceAll(text, "\n", "\n"+start) + "\n"
 }

@@ -5,123 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/itayporezky/no-way-out/internal/audit"
-	"github.com/itayporezky/no-way-out/internal/labfile"
 	"github.com/itayporezky/no-way-out/internal/lifecycle"
 	"github.com/itayporezky/no-way-out/internal/lock"
-	"github.com/itayporezky/no-way-out/internal/sealtest"
 	"github.com/itayporezky/no-way-out/internal/sweep"
-	"github.com/itayporezky/no-way-out/internal/verdict"
 )
-
-// spare is how long the login must outlast a build and its test, to delete the lab
-const spare = 5 * time.Minute
-
-// order is what the user wants built.
-type order struct {
-	file      string
-	expiresIn time.Duration // 0 means as long as the lab file says
-	leak      string        // a hole to make on purpose, or "" for none
-	keep      bool          // keep the lab if the test finds no path
-}
-
-// mayKeep decides if a lab stays. One with a leak never does, whatever its report says:
-// nobody may ever work in it.
-func (o order) mayKeep(result verdict.Overall) bool {
-	return o.keep && o.leak == "" && result == verdict.Ready
-}
-
-// build builds a lab, looks for ways out of it, and deletes it unless it may be kept. It
-// fails if the test did not end the way it should: "ready", or with the leak found.
-func build(ctx context.Context, o order) error {
-	settings, err := labfile.Load(o.file)
-	if err != nil {
-		return inputError{err}
-	}
-	expiry := settings.ExpiresAfter
-	if o.expiresIn > expiry {
-		return badInput("-expires-in can only shorten the lab, and %s says %s", o.file, expiry)
-	}
-	if o.expiresIn > 0 {
-		expiry = o.expiresIn
-	}
-	s, err := openSession(ctx, true)
-	if err != nil {
-		return err
-	}
-	// Before the lab exists, because whatever is missing here would waste ten minutes
-	t, err := newTester(ctx, s)
-	if err != nil {
-		return err
-	}
-	defer t.close()
-	if err := t.checkListener(ctx); err != nil {
-		if o.leak != "" {
-			return fmt.Errorf("%w. Without it nobody can see if a leak is really open, so nothing was built", err)
-		}
-		log("WARNING: %v. Without it this lab can only end as inconclusive", err)
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
-	now := time.Now()
-	lab := lifecycle.Lab{ID: newLabID(settings.Name, now), ExpiresAt: now.Add(expiry).UTC().Truncate(time.Second)}
-	if left := time.Until(s.ends); left < lifecycle.TofuLimit(lab)+sealtest.Limit+spare {
-		return fmt.Errorf("the AWS login ends in %s, which is too early. "+
-			"Forget it with 'rm -r ~/.aws/cli/cache', then log in again", left.Round(time.Minute))
-	}
-	tfvars, err := settings.TFVars(lab.ID, lab.ExpiresAt)
-	if err != nil {
-		return err
-	}
-	tofu, err := lifecycle.OpenTofu(s.repo, s.buckets.State, lab.ID)
-	if err != nil {
-		return err
-	}
-	tofu.Leak = o.leak
-	if err := tofu.WriteSettings(tfvars); err != nil {
-		return err
-	}
-
-	log("lab %s, files in %s", lab.ID, tofu.Dir)
-	log("Ctrl-C is safe: it lets a running OpenTofu step finish, then deletes the lab")
-	defer context.AfterFunc(ctx, func() {
-		log("stopping: the running step ends first, which can take minutes, and then the lab is deleted")
-	})()
-	runner := lifecycle.Runner{Steps: steps{s, tofu}, Log: log}
-	if err := runner.Create(ctx, lab); err != nil {
-		return err
-	}
-
-	var report sealtest.Report
-	if err := runner.Test(ctx, lab, func(ctx context.Context) (bool, error) {
-		var err error
-		report, err = t.run(ctx, settings, tofu)
-		return o.mayKeep(report.Overall), err
-	}); err != nil {
-		return err
-	}
-
-	switch {
-	case o.leak != "":
-		if missing := leaks[o.leak].missing(report, settings); len(missing) > 0 {
-			return fmt.Errorf("the lab was deleted. Its test ended as %s, but the leak %s was not noticed by %s",
-				report.Overall, o.leak, strings.Join(missing, ", "))
-		}
-		log("the test found the leak %s, as it should, and the lab was deleted", o.leak)
-	case report.Overall != verdict.Ready:
-		return fmt.Errorf("the lab was deleted, because its test ended as %s and not as ready", report.Overall)
-	case o.keep:
-		log("lab %s is up until %s", lab.ID, clock(lab.ExpiresAt))
-	default:
-		log("the test ended as ready, as it should, and the lab was deleted")
-	}
-	return nil
-}
 
 // deleteLab does not catch Ctrl-C. Being killed is safe at any point: a running
 // OpenTofu goes on without us, and the timer stops only after everything is gone.

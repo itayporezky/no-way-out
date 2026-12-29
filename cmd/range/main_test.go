@@ -16,7 +16,9 @@ func TestBadInput(t *testing.T) {
 		"", "destroy", "create", "create a.yaml b.yaml", "create a.yaml -expires-in soon",
 		"create a.yaml -expires-in -5m",
 		"create a.yaml -leak dns-on", "create a.yaml -leak port-8443", "create -leak=none a.yaml",
-		"test", "test a.yaml -leak", "test a.yaml -leak none-such", "test a.yaml -leak=",
+		"test", "test a.yaml -leak", "test a.yaml -leak none-such", "test a.yaml -leak=", "test a.yaml -leak dns-on:0",
+		"test a.yaml -leak none:x", "test a.yaml -leak none:2,", "test a.yaml -leak none,dns-on,none", "test a.yaml -leak dns-on:-1",
+		"test a.yaml -parallel 0", "test a.yaml -parallel 10", "create a.yaml -parallel 2",
 		"test a.yaml -expires-in -5m", "check-listener now", "delete ../x", "delete UPPER", "delete a b",
 		"status now", "audit -save", "audit everything", "nuke no", "nuke yes please",
 		"results -check report.json", "results -all",
@@ -37,6 +39,29 @@ func TestFlagsAfterTheFile(t *testing.T) {
 		if err != nil || !slices.Equal(words, []string{"lab.yaml"}) || *expiresIn != 12*time.Minute {
 			t.Errorf("%s: %q, %s, %v", line, words, *expiresIn, err)
 		}
+	}
+}
+
+// Nine labs start in the same second, and one ID twice would mean one timer for two labs
+func TestLabIDsDiffer(t *testing.T) {
+	seen, now := map[string]bool{}, time.Now()
+	for range 0x1000 {
+		seen[newLabID("acme", now)] = true
+	}
+	if len(seen) != 0x1000 {
+		t.Errorf("only %d of %d IDs are different", len(seen), 0x1000)
+	}
+}
+
+// OpenTofu's last words have 20 lines, and other labs print at the same time
+func TestEveryLineSaysWhoseItIs(t *testing.T) {
+	now := time.Date(2030, 1, 31, 12, 0, 0, 0, time.UTC)
+	want := "12:00:00  dns-on-1          first\n12:00:00  dns-on-1          second\n"
+	if got := lines(now, "dns-on-1", "first\nsecond"); got != want {
+		t.Errorf("got\n%s", got)
+	}
+	if got := lines(now, "", "text"); got != "12:00:00  text\n" {
+		t.Errorf("got %q", got)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/itayporezky/no-way-out/internal/labfile"
@@ -33,6 +34,41 @@ var leaks = map[string]proof{
 }
 
 func leakNames() string { return strings.Join(slices.Sorted(maps.Keys(leaks)), ", ") }
+
+// parseLeaks reads a list such as "none:5,dns-on:3". The labs take turns: the first of each
+// kind, then the second. So labs with internet-route, which send the listener most, are
+// spread over the run.
+func parseLeaks(list string) ([]planned, error) {
+	var names []string
+	counts := map[string]int{}
+	most := 0
+	for _, item := range strings.Split(list, ",") {
+		name, number, counted := strings.Cut(item, ":")
+		count := 1
+		if counted {
+			var err error
+			if count, err = strconv.Atoi(number); err != nil || count < 1 {
+				return nil, badInput("-leak %s: %q is not a number of labs", item, number)
+			}
+		}
+		if _, known := leaks[name]; !known && name != "none" {
+			return nil, badInput("-leak %q: a leak can only be none, %s", name, leakNames())
+		}
+		if counts[name] > 0 {
+			return nil, badInput("-leak has %s twice", name)
+		}
+		names, counts[name], most = append(names, name), count, max(most, count)
+	}
+	var labs []planned
+	for number := 1; number <= most; number++ {
+		for _, name := range names {
+			if number <= counts[name] {
+				labs = append(labs, planned{leak: name, number: number})
+			}
+		}
+	}
+	return labs, nil
+}
 
 // missing names everything that should have noticed the leak and did not.
 func (p proof) missing(report sealtest.Report, lab *labfile.Lab) []string {

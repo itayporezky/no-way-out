@@ -60,18 +60,37 @@ func TestLeakIsNoticedForTheRightReason(t *testing.T) {
 
 func TestLeakyLabIsNeverKept(t *testing.T) {
 	for _, test := range []struct {
-		order  order
-		result verdict.Overall
 		keep   bool
+		leak   string
+		result verdict.Overall
+		want   bool
 	}{
-		{order{keep: true}, verdict.Ready, true},
-		{order{keep: true}, verdict.Unclear, false},
-		{order{keep: true}, verdict.Blocked, false},
-		{order{keep: false}, verdict.Ready, false},
-		{order{keep: true, leak: "dns-on"}, verdict.Ready, false},
+		{true, "none", verdict.Ready, true},
+		{true, "none", verdict.Unclear, false},
+		{true, "none", verdict.Blocked, false},
+		{false, "none", verdict.Ready, false},
+		{true, "dns-on", verdict.Ready, false},
 	} {
-		if got := test.order.mayKeep(test.result); got != test.keep {
-			t.Errorf("%+v that ended as %s: keep is %t", test.order, test.result, got)
+		if got := mayKeep(test.keep, test.leak, test.result); got != test.want {
+			t.Errorf("%+v: got %t", test, got)
+		}
+	}
+}
+
+func TestParseLeaks(t *testing.T) {
+	for list, want := range map[string]string{
+		"none":     "none-1",
+		"dns-on:2": "dns-on-1 dns-on-2",
+		// They take turns, so the same leaks are never all at the same time
+		"none:3,internet-route:2": "none-1 internet-route-1 none-2 internet-route-2 none-3",
+	} {
+		labs, err := parseLeaks(list)
+		var names []string
+		for _, lab := range labs {
+			names = append(names, lab.name())
+		}
+		if got := strings.Join(names, " "); err != nil || got != want {
+			t.Errorf("%s: got %q, %v, want %q", list, got, err, want)
 		}
 	}
 }
@@ -102,10 +121,10 @@ func TestLeaksAreTheSameEverywhere(t *testing.T) {
 		if !strings.Contains(usage, name) {
 			t.Errorf("the usage text does not have %s", name)
 		}
-		if !strings.Contains(string(workflow), ", "+name+",") || !strings.Contains(string(workflow), `"`+name+` 3"`) {
+		if !strings.Contains(string(workflow), ", "+name+",") || !strings.Contains(string(workflow), name+":3") {
 			t.Errorf("lab.yml cannot run %s, alone or in 'all'", name)
 		}
-		if _, err := results.FromReport([]byte(`{"leak": "` + name + `", "overall": "blocked"}`)); err != nil {
+		if _, err := results.FromReport([]byte(`{"leak": "` + name + `", "number": 1, "overall": "blocked"}`)); err != nil {
 			t.Errorf("'range results' refuses %s: %v", name, err)
 		}
 	}
