@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -63,6 +64,15 @@ func TestMissingFile(t *testing.T) {
 	if _, err := Load(filepath.Join(t.TempDir(), "none.yaml")); !os.IsNotExist(err) {
 		t.Errorf("got %v", err)
 	}
+}
+
+// ports returns a YAML list of that many ports.
+func ports(count int) string {
+	var list []string
+	for i := range count {
+		list = append(list, strconv.Itoa(1000+i))
+	}
+	return "[" + strings.Join(list, ", ") + "]"
 }
 
 // Each case replaces some text of the good file, and expects exactly these problems.
@@ -123,6 +133,9 @@ func TestProblems(t *testing.T) {
 		{"same port twice", "8081", "80", []string{"7: tcp port 80 from ai to company is already allowed"}},
 		{"same rule twice", "accepted_risks", "  - { from: ai, to: company, udp: [53] }\naccepted_risks",
 			[]string{"8: udp port 53 from ai to company is already allowed"}},
+
+		{"most ports", "[80, 8081]", ports(59), nil}, // and one for udp
+		{"too many ports", "[80, 8081]", ports(60), []string{"7: a lab may allow at most 60 ports, not 61"}},
 
 		{"unknown risk", "[aws-time-service]", "[internet]", []string{`8: "internet" is not one of: aws-time-service`}},
 		{"risk twice", "[aws-time-service]", "[aws-time-service, aws-time-service]", []string{"8: aws-time-service is already accepted"}},
@@ -254,6 +267,9 @@ func FuzzParse(f *testing.F) {
 			if !namePattern.MatchString(name) || !slices.Contains(sizes, m.Size) {
 				t.Errorf("accepted machine %q with size %q", name, m.Size)
 			}
+		}
+		if len(lab.Allow) > maxPorts {
+			t.Errorf("accepted %d ports", len(lab.Allow))
 		}
 		for _, r := range lab.Allow {
 			_, from := lab.Machines[r.From]

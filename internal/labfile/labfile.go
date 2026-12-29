@@ -52,6 +52,10 @@ const (
 	maxExpiry = 2 * time.Hour
 	// Enough for the AI, the company and a package server
 	maxMachines = 4
+	// Each port is one rule in the machine's own security group, and AWS allows 60 per
+	// group: https://docs.aws.amazon.com/vpc/latest/userguide/amazon-vpc-limits.html
+	// Counting the whole lab is stricter than needed, but easier to explain.
+	maxPorts = 60
 	// SSH is how we control the machines, so no machine may reach another's
 	controlPort = 22
 )
@@ -139,6 +143,9 @@ func (c *checker) lab(root *yaml.Node) *Lab {
 
 	for _, item := range c.list(fields["allow"], "allow") {
 		c.rule(item, lab)
+	}
+	if len(lab.Allow) > maxPorts {
+		c.bad(fields["allow"], "a lab may allow at most %d ports, not %d", maxPorts, len(lab.Allow))
 	}
 
 	risks := slices.Sorted(maps.Keys(verdict.KnownRisks))
