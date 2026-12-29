@@ -55,6 +55,13 @@ resource "aws_iam_role_policy" "read" {
         Action   = ["logs:DescribeLogStreams", "logs:FilterLogEvents", "logs:GetLogEvents"]
         Resource = ["${aws_cloudwatch_log_group.janitor.arn}", "${aws_cloudwatch_log_group.janitor.arn}:*"]
       },
+      {
+        # Has the hash of the code, for 'just janitor-check'
+        Sid      = "SeeJanitorVersion"
+        Effect   = "Allow"
+        Action   = ["lambda:GetFunctionConfiguration"]
+        Resource = aws_lambda_function.janitor.arn
+      },
     ]
   })
 }

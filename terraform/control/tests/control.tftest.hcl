@@ -158,10 +158,10 @@ run "people" {
     condition = alltrue([
       for s in jsondecode(aws_iam_role_policy.read.policy).Statement :
       s.Resource != "*" && alltrue([
-        for action in s.Action : can(regex("^(?:states|logs):(?:Describe|Get|List|Filter)[A-Za-z]+$", action))
+        for action in s.Action : can(regex("^(?:(?:states|logs):(?:Describe|Get|List|Filter)[A-Za-z]+|lambda:GetFunctionConfiguration)$", action))
       ])
     ])
-    error_message = "range-read may only look at the timer and its logs."
+    error_message = "range-read may only look at the timer, its logs and the version of the janitor."
   }
 }
 

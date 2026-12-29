@@ -177,7 +177,11 @@ so it says that there is none. That is normal once.
 
 After a change in `cmd/janitor`, `internal/sweep` or `internal/lock`, run `just janitor`
 again before `tofu plan`. The same source gives the same zip, so the plan shows a change
-only if there is one.
+only if there is one. To see if AWS runs the janitor of the code in front of you:
+
+```bash
+AWS_PROFILE=range-read just janitor-check
+```
 
 ## When an alert arrives
 

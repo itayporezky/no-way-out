@@ -149,6 +149,16 @@ janitor:
     TZ=UTC zip --quiet -X --junk-paths bin/janitor.zip bin/janitor/bootstrap
     sha256sum bin/janitor.zip
 
+# Say whether the Lambda in AWS is the one that this code gives (AWS_PROFILE=range-read)
+janitor-check: janitor
+    #!/usr/bin/env bash
+    set -euo pipefail
+    here=$(openssl dgst -sha256 -binary bin/janitor.zip | base64)
+    there=$(aws lambda get-function-configuration --function-name no-way-out-janitor \
+        --region us-east-1 --query CodeSha256 --output text)
+    [ "$here" = "$there" ] || { echo "different: AWS runs another janitor. docs/deletion.md says how to update it" >&2; exit 1; }
+    echo "same: AWS runs this janitor"
+
 # The probe is static and small, because it goes through a slow tunnel to machines that
 # cannot install anything.
 
