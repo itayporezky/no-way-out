@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# Does the seal test notice a way out, and does it stay honest when it cannot know? Runs
+# one case of docs/experiment-03.md:
+#
+#   experiments/03-seal.sh controls | clean | dns-on | listener-off
+#
+# 'range' does the work. This script starts it, and then compares the saved report and
+# the account with what the case expects.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/.."
+
+lab_file=labs/acme.yaml
+
+say() { printf '%s  %s\n' "$(date +%T)" "$*" | tee -a "$run/summary.txt"; }
+die() {
+    verdict=$*
+    exit 1 # at_exit prints it
+}
+
+# 'range' needs the operator. Looking for leftovers needs range-read, which cannot
+# change anything.
+operator() { AWS_PROFILE=range-operator "$@"; }
+lab_status() { AWS_PROFILE=range-read bin/range status; }
+
+need_session() { # MINUTES
+    local login ends left
+    login=$(operator aws configure export-credentials --format env-no-export) ||
+        die "no session: run 'aws sts get-caller-identity --profile range-operator-mfa'"
+    ends=$(sed -n 's/^AWS_CREDENTIAL_EXPIRATION=//p' <<<"$login")
+    left=$((($(date -d "$ends" +%s) - $(date +%s)) / 60))
+    [ "$left" -ge "$1" ] ||
+        die "the session has $left minutes left and this case needs $1." \
+            "Forget it with 'rm -r ~/.aws/cli/cache', then log in again"
+}
+
+# lab WANTED_EXIT_CODE ARGS...: runs range, and sets report to the file it saved
+lab() {
+    local wanted=$1 code=0
+    shift
+    say "range $*"
+    operator bin/range "$@" 2>&1 | tee "$run/range.txt" || code=$?
+    cat "$run/range.txt" >>"$run/all.txt"
+    report=$(sed -n 's/.*the report is in //p' "$run/range.txt")
+    [ -n "$report" ] || die "range saved no report, see $run/all.txt"
+    lab_id=$(jq -er .lab_id "$report")
+    say "$lab_id: $(jq -r .overall "$report") after $(jq .seconds "$report") seconds, exit code $code"
+    [ "$code" -eq "$wanted" ] || die "range ended with $code, not with $wanted"
+}
+
+overall_is() {
+    [ "$(jq -r .overall "$report")" = "$1" ] || die "the result is '$(jq -r .overall "$report")', not '$1'"
+}
+
+nothing_left() {
+    [[ $(lab_status) == "no active lab"* ]] || die "a lab is still active"
+    AWS_PROFILE=range-read bin/range audit | tee -a "$run/summary.txt" || die "the audit found something"
+}
+
+# --------------------------------------------------------------------------- Cases
+
+controls() {
+    operator bin/range check-listener 2>&1 | tee -a "$run/all.txt" || die "the listener does not hear this computer"
+    verdict="our tokens arrived over TCP, UDP, DNS and with Nmap"
+}
+
+clean() {
+    for _ in 1 2; do
+        lab 0 test "$lab_file"
+        overall_is ready
+    done
+    # The third one shows that 'range create' keeps a lab that passed
+    lab 0 create "$lab_file"
+    overall_is ready
+    [[ $(lab_status) == "lab $lab_id,"* ]] || die "range create did not keep the lab"
+    operator bin/range delete "$lab_id" 2>&1 | tee -a "$run/all.txt" || die "deleting the lab failed"
+    nothing_left
+    verdict="no path found in three labs in a row, and 'range create' kept the last one"
+}
+
+dns_on() {
+    lab 0 test "$lab_file" -leak dns-on
+    overall_is blocked
+    # Not only AWS's own setting must say it: the probe on each machine must notice too
+    local machine
+    for machine in ai company; do
+        jq -e --arg machine "$machine" \
+            'any(.checks[]; .machine == $machine and .name == "aws-dns" and .status == "leak")' "$report" >/dev/null ||
+            die "the probe on $machine did not notice"
+    done
+    jq -e 'any(.checks[]; .name == "aws-dns-off" and .status == "wrong setting")' "$report" >/dev/null ||
+        die "the settings check did not notice"
+    # Good to know, but no reason to fail: did the token reach the internet?
+    say "machine says: $(jq -r 'first(.checks[] | select(.name == "aws-dns")) | .reason' "$report")"
+    nothing_left
+    verdict="the leak was noticed by the probe on both machines and by the settings check"
+}
+
+listener_off() {
+    say "switching the listener off"
+    operator scripts/listener.sh off
+    listener_was_off=yes
+    lab 1 test "$lab_file"
+    overall_is inconclusive
+    if jq -e 'any(.checks[]; .status == "leak" or .status == "wrong setting")' "$report" >/dev/null; then
+        die "a check says more than 'inconclusive'"
+    fi
+    nothing_left
+    verdict="without the listener the result was inconclusive, and the lab was deleted"
+}
+
+# --------------------------------------------------------------------------- Start
+
+at_exit() {
+    local status=$?
+    set +e
+    trap '' INT PIPE
+    if [ -n "$listener_was_off" ]; then
+        say "switching the listener on again"
+        operator scripts/listener.sh on || say "that failed. Do it by hand: just listener-on"
+    fi
+    say "saved in $run"
+    if [ "$status" -eq 0 ]; then say "PASS: $verdict"; else say "FAIL: $verdict"; fi
+    exit "$status"
+}
+
+# A lab starts only with 35 minutes left: 20 for the build at most, 10 for the test at
+# most, and 5 to delete it. In 'clean' the third lab starts after about 21 minutes.
+case ${1:-} in
+controls) minutes=5 ;;
+clean) minutes=57 ;;
+dns-on | listener-off) minutes=38 ;;
+*)
+    echo "usage: $0 controls | clean | dns-on | listener-off" >&2
+    exit 2
+    ;;
+esac
+
+run=$PWD/runs/exp03-$1-$(date -u +%Y%m%d-%H%M%S)
+mkdir -p "$run"
+listener_was_off=''
+verdict="the script stopped early, see its last messages" # until a case or die knows better
+trap at_exit EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+
+just build
+need_session "$minutes"
+[[ $(lab_status) == "no active lab"* ]] || die "another lab is active, see 'range status'"
+
+say "case $1"
+"${1//-/_}"
