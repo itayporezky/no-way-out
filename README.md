@@ -83,8 +83,9 @@ timer, GitHub Actions for the runs.
 
 ## Not done
 
-- **No AI works in the labs yet.** The next steps are the package server, which brings in tools without
-  giving the lab internet, and an AI that solves a small task in the fake company.
+- **No AI works in the labs yet**, and the fake company is still an empty machine. The next steps are a
+  package server, which brings in tools without giving the lab internet, and an AI that solves a small
+  task in the fake company.
 - A cancelled GitHub run is not tested yet.
 - Killing the program at the other bad moments, such as during a delete, was tested when every lab had
   its own tunnel, and not again since then.
