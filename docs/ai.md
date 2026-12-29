@@ -71,7 +71,7 @@ It is a plain loop:
 | an empty answer, or one that was cut off at 8,000 tokens | tells the model. It costs a turn |
 | `reasoning_details`, the model's own notes | sent back exactly as they came. [Some models need them](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens.md) between two tool calls, and the form is the same for all |
 | 429, 5xx, an error inside an answer, a broken connection | waits as long as OpenRouter says, or 5 seconds. Three tries, then the run ends |
-| 401, 402, 403 | says which it is: an unknown key, no credit, or the key's own limit. No second try |
+| 401, 402, 403 | says which it is: an unknown key, no credit, or the key's own limit. No second try, except for a 402 that says how long to wait: then earlier requests are not settled yet |
 
 **Which host?** Several companies run the same open model, for different prices. We ask OpenRouter
 for the cheapest (`sort: price`) that supports everything in the request (`require_parameters`).
