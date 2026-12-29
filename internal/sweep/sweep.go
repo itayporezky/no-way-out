@@ -12,10 +12,25 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/ratelimit"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/aws/smithy-go"
 )
+
+// Patient is how we repeat calls that AWS refuses because we ask too much at once, as many
+// labs do that are built or deleted together. It tries 10 times and waits longer each time,
+// up to 20 seconds. The SDK's default is 3 tries, and a budget of retries that all calls of
+// a program share: nine labs use that up in seconds, and then every call fails at once.
+// https://docs.aws.amazon.com/ec2/latest/devguide/ec2-api-throttling.html
+// https://docs.aws.amazon.com/sdk-for-go/v2/developer-guide/configure-retries-timeouts.html
+func Patient() aws.Retryer {
+	return retry.NewStandard(func(o *retry.StandardOptions) {
+		o.MaxAttempts = 10
+		o.RateLimiter = ratelimit.None
+	})
+}
 
 // BaselineKey is where the data bucket holds the list of things that were in the
 // account before this project: a JSON array of Resource, with only type and id.
@@ -66,12 +81,32 @@ func (r Resource) ExpectedListener() bool {
 	return r.Layer == "listener" && slices.Contains(listenerKinds, r.Type) && !r.ListenerLeftOn()
 }
 
-// deleteOrder is every kind that a lab or an image build can have. A kind comes after the ones that
-// use it. Routes and firewall rules have no line of their own: routes go with their
-// table, and rules are removed just before the groups.
+// hubKinds is everything that terraform/hub makes, and the network card that AWS adds.
+var hubKinds = []string{
+	"instance-connect-endpoint",
+	"network-interface",
+	"security-group",
+	"subnet",
+	"route-table",
+	"vpc",
+}
+
+// ExpectedHub reports whether this is a part of the hub, which always stays. A machine, a
+// gateway, a peering without a lab or a forgotten route in it is not. If there are two of
+// something, the settings check of every lab finds that (docs/parallel.md).
+func (r Resource) ExpectedHub() bool {
+	return r.Layer == "hub" && slices.Contains(hubKinds, r.Type)
+}
+
+// deleteOrder is every kind that a lab or an image build can have. A kind comes after the
+// ones that use it. "route" is only a lab's route in the hub's table. It goes before the
+// peering that it leads to, or it would stay there for ever and block the next lab in the
+// slot. The routes in a lab's own table go with that table, and firewall rules are removed
+// just before their groups.
 var deleteOrder = []string{
 	"instance",
-	"instance-connect-endpoint",
+	"route",
+	"vpc-peering-connection",
 	"internet-gateway",
 	"network-interface",
 	"security-group",
@@ -189,8 +224,15 @@ func deleteOne(ctx context.Context, client API, t thing) error {
 	switch t.Type {
 	case "instance":
 		_, err = client.TerminateInstances(ctx, &ec2.TerminateInstancesInput{InstanceIds: []string{t.ID}})
-	case "instance-connect-endpoint":
-		_, err = client.DeleteInstanceConnectEndpoint(ctx, &ec2.DeleteInstanceConnectEndpointInput{InstanceConnectEndpointId: id})
+	case "route":
+		return deleteRoute(ctx, client, t)
+	case "vpc-peering-connection":
+		var routes []hubRoute
+		routes, err = hubRoutes(ctx, client)
+		if err != nil || slices.ContainsFunc(routes, func(r hubRoute) bool { return r.peering == t.ID }) {
+			return err // without an error, both the route and this wait for the next pass
+		}
+		_, err = client.DeleteVpcPeeringConnection(ctx, &ec2.DeleteVpcPeeringConnectionInput{VpcPeeringConnectionId: id})
 	case "internet-gateway":
 		if t.vpc != "" {
 			_, err = client.DetachInternetGateway(ctx, &ec2.DetachInternetGatewayInput{InternetGatewayId: id, VpcId: aws.String(t.vpc)})
@@ -267,5 +309,7 @@ func passes(err error) bool {
 		return false
 	}
 	code := api.ErrorCode()
-	return code == "DependencyViolation" || code == "Gateway.NotAttached" || strings.HasSuffix(code, ".NotFound")
+	return code == "DependencyViolation" || code == "Gateway.NotAttached" ||
+		code == "InvalidStateTransition" || // a peering that is just being made or deleted
+		strings.HasSuffix(code, ".NotFound")
 }

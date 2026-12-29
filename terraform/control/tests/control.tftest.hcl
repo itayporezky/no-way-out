@@ -29,16 +29,31 @@ variables {
 }
 
 run "janitor_can_only_delete_labs" {
-  # Every EC2 action that is not a question must check both tags
+  # Every EC2 action that is not a question must check both tags. In the hub, it may only
+  # delete routes.
   assert {
-    condition = [
-      for s in jsondecode(aws_iam_role_policy.janitor.policy).Statement : s.Condition
+    condition = {
+      for s in jsondecode(aws_iam_role_policy.janitor.policy).Statement : s.Sid => s.Condition
       if length(regexall("\"ec2:(?:Describe)?", jsonencode(s.Action))) != length(regexall("\"ec2:Describe", jsonencode(s.Action)))
-      ] == [{ StringEquals = {
+      } == {
+      DeleteLabThings = { StringEquals = {
         "aws:ResourceTag/project" = "no-way-out"
         "aws:ResourceTag/layer"   = "lab"
-    } }]
-    error_message = "The janitor may only change things with the project tag and the layer lab."
+      } }
+      DeleteRoutesInTheHub = { StringEquals = {
+        "aws:ResourceTag/project" = "no-way-out"
+        "aws:ResourceTag/layer"   = "hub"
+      } }
+    }
+    error_message = "The janitor may only change things of a lab, and routes in the hub."
+  }
+
+  assert {
+    condition = [
+      for s in jsondecode(aws_iam_role_policy.janitor.policy).Statement : [s.Action, s.Resource]
+      if s.Sid == "DeleteRoutesInTheHub"
+    ] == [["ec2:DeleteRoute", "arn:aws:ec2:us-east-1:123456789012:route-table/*"]]
+    error_message = "In the hub, the janitor may delete routes and nothing else."
   }
 
   assert {
@@ -55,12 +70,12 @@ run "janitor_can_only_delete_labs" {
         for action in flatten([s.Action]) : "${action} ${s.Resource}"
       ] if strcontains(jsonencode(s.Action), "s3:")
       ])) == toset([
-      "s3:DeleteObject arn:aws:s3:::example-data/lab/active.json",
-      "s3:GetObject arn:aws:s3:::example-data/lab/active.json",
+      "s3:DeleteObject arn:aws:s3:::example-data/lab/slots/*",
+      "s3:GetObject arn:aws:s3:::example-data/lab/slots/*",
       "s3:GetObject arn:aws:s3:::example-data/control/*",
       "s3:ListBucket arn:aws:s3:::example-data",
     ])
-    error_message = "The janitor may only read and remove the lock, and read control/."
+    error_message = "The janitor may only read and remove lock files, and read control/."
   }
 
   assert {
@@ -132,8 +147,8 @@ run "people" {
     error_message = "The operator may start, stop and see executions of this timer, and nothing else."
   }
 
-  # All inline policies of a role share a limit of 10240 characters. Bootstrap may use
-  # 9240 of them, this layer 400 and terraform/listener 600.
+  # All inline policies of a role share a limit of 10240 characters. docs/parallel.md
+  # says how much of it each layer may use.
   assert {
     condition     = length(aws_iam_role_policy.operator.policy) <= 400
     error_message = "This leaves too little room next to the other policies of range-operator."

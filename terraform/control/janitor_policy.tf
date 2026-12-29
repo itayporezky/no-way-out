@@ -1,5 +1,5 @@
-# What the janitor may do. It can delete things in every lab, so the tag condition
-# below is what protects the older things in this account, even from a bug in our code.
+# What the janitor may do. It can delete things in every lab, so the tag conditions
+# below are what protects the older things in this account, even from a bug in our code.
 #
 # Which action supports tags comes from the AWS service authorization reference:
 # https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html
@@ -33,6 +33,7 @@ resource "aws_iam_role_policy" "janitor" {
           "ec2:DescribeSubnets",
           "ec2:DescribeVolumes",
           "ec2:DescribeVpcEndpoints",
+          "ec2:DescribeVpcPeeringConnections",
           "ec2:DescribeVpcs",
         ]
         Resource = "*"
@@ -45,7 +46,6 @@ resource "aws_iam_role_policy" "janitor" {
         Effect = "Allow"
         Action = [
           "ec2:DeleteDhcpOptions",
-          "ec2:DeleteInstanceConnectEndpoint",
           "ec2:DeleteInternetGateway",
           "ec2:DeleteNetworkInsightsAccessScope",
           "ec2:DeleteNetworkInsightsAccessScopeAnalysis",
@@ -55,6 +55,7 @@ resource "aws_iam_role_policy" "janitor" {
           "ec2:DeleteSubnet",
           "ec2:DeleteVolume",
           "ec2:DeleteVpc",
+          "ec2:DeleteVpcPeeringConnection",
           "ec2:DetachInternetGateway",
           "ec2:RevokeSecurityGroupEgress",
           "ec2:RevokeSecurityGroupIngress",
@@ -69,11 +70,27 @@ resource "aws_iam_role_policy" "janitor" {
         }
       },
       {
+        # Every lab has a route in the hub's table, which stays. A route has no tags, and
+        # IAM has no condition for where it leads. So only our code protects the routes of
+        # other labs. The janitor cannot add a route, so it can cut labs off but not
+        # connect anything.
+        Sid      = "DeleteRoutesInTheHub"
+        Effect   = "Allow"
+        Action   = "ec2:DeleteRoute"
+        Resource = "arn:aws:ec2:us-east-1:${local.account}:route-table/*"
+        Condition = {
+          StringEquals = {
+            "aws:ResourceTag/project" = "no-way-out"
+            "aws:ResourceTag/layer"   = "hub"
+          }
+        }
+      },
+      {
         # S3 needs GetObject as well for a delete that names the exact version
-        Sid      = "ReleaseLock"
+        Sid      = "FreeSlot"
         Effect   = "Allow"
         Action   = ["s3:DeleteObject", "s3:GetObject"]
-        Resource = "arn:aws:s3:::${var.data_bucket}/lab/active.json"
+        Resource = "arn:aws:s3:::${var.data_bucket}/lab/slots/*"
       },
       {
         Sid      = "ReadBaseline"
@@ -83,7 +100,7 @@ resource "aws_iam_role_policy" "janitor" {
       },
       {
         # Shows file names, not contents. Without it S3 answers "access denied"
-        # instead of "not found", and a free lock would look like an error.
+        # instead of "not found", and a free slot would look like an error.
         Sid      = "TellMissingFromDenied"
         Effect   = "Allow"
         Action   = "s3:ListBucket"

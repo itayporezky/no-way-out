@@ -2,8 +2,11 @@ package fakeaws
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -26,26 +29,51 @@ type Thing struct {
 	Group     string // for a security group rule: its group
 	Egress    bool   // for a security group rule: its direction
 
+	Peering string // for a route: where it leads. The ID of a route is "TABLE ADDRESSES"
+
 	Stopped  bool      // for a machine
 	Launched time.Time // for a machine
 
 	deleting bool
+	deleted  bool // only for a peering: AWS shows it for some hours more
 }
 
 // EC2 answers from a list. Every answer has one item per page, so code that forgets
-// to ask for the next page fails its tests.
+// to ask for the next page fails its tests. Many labs may use it at the same time.
 type EC2 struct {
 	Things []*Thing
 	Fail   map[string]error // by call name, such as "DeleteVpc"
+	Past   []*Thing         // deleted peerings, which AWS shows for some hours more
+	// Before runs before every call that lists or deletes something, to act as somebody
+	// else in between
+	Before func(call string)
+
+	mu      sync.Mutex
+	answers [][]*Thing // what is on the pages that somebody may still be reading
 }
 
 // IDs lists what exists.
 func (f *EC2) IDs() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	var ids []string
 	for _, t := range f.Things {
 		ids = append(ids, t.ID)
 	}
 	return ids
+}
+
+// Create adds things, as OpenTofu does. It refuses a second route to the same addresses.
+func (f *EC2) Create(things ...*Thing) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, t := range things {
+		if f.get(t.ID) != nil {
+			return fmt.Errorf("%s %s exists already", t.Type, t.ID)
+		}
+		f.Things = append(f.Things, t)
+	}
+	return nil
 }
 
 func (f *EC2) get(id string) *Thing {
@@ -58,11 +86,21 @@ func (f *EC2) get(id string) *Thing {
 }
 
 func (f *EC2) remove(id string) {
+	if t := f.get(id); t != nil && t.Type == "vpc-peering-connection" {
+		t.deleting, t.deleted = false, true
+		f.Past = append(f.Past, t)
+	}
 	f.Things = slices.DeleteFunc(f.Things, func(t *Thing) bool { return t.ID == id || t.GoesWith == id })
 }
 
-// page returns the item that the token points at, and the token for the next one.
+// page returns the item that the token points at, and the token for the next one. It
+// returns copies, because somebody else may change the thing meanwhile.
 func (f *EC2) page(call, kind string, token *string, keep func(*Thing) bool) ([]*Thing, *string, error) {
+	if f.Before != nil {
+		f.Before(call)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if err := f.Fail[call]; err != nil {
 		return nil, nil, err
 	}
@@ -75,24 +113,32 @@ func (f *EC2) page(call, kind string, token *string, keep func(*Thing) bool) ([]
 				}
 			}
 		}
-	}
-	var all []*Thing
-	for _, t := range f.Things {
-		if t.Type == kind && (keep == nil || keep(t)) {
-			all = append(all, t)
+		var answer []*Thing
+		for _, t := range slices.Concat(f.Things, f.Past) {
+			if t.Type == kind && (keep == nil || keep(t)) {
+				now := *t
+				answer = append(answer, &now)
+			}
 		}
+		f.answers = append(f.answers, answer)
+		token = aws.String(strconv.Itoa(len(f.answers)-1) + "/0")
 	}
-	n, _ := strconv.Atoi(aws.ToString(token))
-	if n >= len(all) {
-		return nil, nil, nil
+	which, item, _ := strings.Cut(*token, "/")
+	w, _ := strconv.Atoi(which)
+	n, _ := strconv.Atoi(item)
+	answer := f.answers[w]
+	if n+1 < len(answer) {
+		return answer[n : n+1], aws.String(fmt.Sprintf("%d/%d", w, n+1)), nil
 	}
-	if n+1 < len(all) {
-		return all[n : n+1], aws.String(strconv.Itoa(n + 1)), nil
-	}
-	return all[n:], nil, nil
+	return answer[n:], nil, nil
 }
 
 func (f *EC2) delete(call, id string) error {
+	if f.Before != nil {
+		f.Before(call)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if err := f.Fail[call]; err != nil {
 		return err
 	}
@@ -194,6 +240,8 @@ func (f *EC2) DescribeVpcEndpoints(_ context.Context, in *ec2.DescribeVpcEndpoin
 }
 
 func (f *EC2) DescribeAddresses(context.Context, *ec2.DescribeAddressesInput, ...opt) (*ec2.DescribeAddressesOutput, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	out := &ec2.DescribeAddressesOutput{}
 	for _, t := range f.Things {
 		if t.Type == "elastic-ip" {
@@ -252,12 +300,60 @@ func (f *EC2) DescribeSubnets(_ context.Context, in *ec2.DescribeSubnetsInput, _
 }
 
 func (f *EC2) DescribeRouteTables(_ context.Context, in *ec2.DescribeRouteTablesInput, _ ...opt) (*ec2.DescribeRouteTablesOutput, error) {
-	found, next, err := f.page("DescribeRouteTables", "route-table", in.NextToken, nil)
+	found, next, err := f.page("DescribeRouteTables", "route-table", in.NextToken, func(t *Thing) bool {
+		for _, filter := range in.Filters { // knows only tags
+			if !slices.Contains(filter.Values, t.Tags[strings.TrimPrefix(*filter.Name, "tag:")]) {
+				return false
+			}
+		}
+		return true
+	})
 	out := &ec2.DescribeRouteTablesOutput{NextToken: next}
 	for _, t := range found {
 		out.RouteTables = append(out.RouteTables, types.RouteTable{
-			RouteTableId: &t.ID, VpcId: vpc(t), Tags: tags(t),
+			RouteTableId: &t.ID, VpcId: vpc(t), Tags: tags(t), Routes: f.routes(t.ID),
 			Associations: []types.RouteTableAssociation{{Main: &t.Default}},
+		})
+	}
+	return out, err
+}
+
+func (f *EC2) routes(table string) []types.Route {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	routes := []types.Route{{DestinationCidrBlock: aws.String("10.40.0.0/28"), GatewayId: aws.String("local"), State: types.RouteStateActive}}
+	for _, t := range f.Things {
+		in, to, _ := strings.Cut(t.ID, " ")
+		if t.Type != "route" || in != table {
+			continue
+		}
+		route := types.Route{DestinationCidrBlock: &to, State: types.RouteStateActive}
+		if t.Peering == "" {
+			route.GatewayId = aws.String("igw-1")
+		} else {
+			route.VpcPeeringConnectionId = aws.String(t.Peering)
+			if f.get(t.Peering) == nil {
+				route.State = types.RouteStateBlackhole
+			}
+		}
+		routes = append(routes, route)
+	}
+	return routes
+}
+
+func (f *EC2) DescribeVpcPeeringConnections(_ context.Context, in *ec2.DescribeVpcPeeringConnectionsInput, _ ...opt) (*ec2.DescribeVpcPeeringConnectionsOutput, error) {
+	found, next, err := f.page("DescribeVpcPeeringConnections", "vpc-peering-connection", in.NextToken, nil)
+	out := &ec2.DescribeVpcPeeringConnectionsOutput{NextToken: next}
+	for _, t := range found {
+		state := types.VpcPeeringConnectionStateReasonCodeActive
+		if t.deleting {
+			state = types.VpcPeeringConnectionStateReasonCodeDeleting
+		} else if t.deleted {
+			state = types.VpcPeeringConnectionStateReasonCodeDeleted
+		}
+		out.VpcPeeringConnections = append(out.VpcPeeringConnections, types.VpcPeeringConnection{
+			VpcPeeringConnectionId: &t.ID, Tags: tags(t), Status: &types.VpcPeeringConnectionStateReason{Code: state},
+			RequesterVpcInfo: &types.VpcPeeringConnectionVpcInfo{VpcId: vpc(t)},
 		})
 	}
 	return out, err
@@ -343,11 +439,19 @@ func (f *EC2) TerminateInstances(_ context.Context, in *ec2.TerminateInstancesIn
 	return &ec2.TerminateInstancesOutput{}, nil
 }
 
-func (f *EC2) DeleteInstanceConnectEndpoint(_ context.Context, in *ec2.DeleteInstanceConnectEndpointInput, _ ...opt) (*ec2.DeleteInstanceConnectEndpointOutput, error) {
-	return &ec2.DeleteInstanceConnectEndpointOutput{}, f.delete("DeleteInstanceConnectEndpoint", *in.InstanceConnectEndpointId)
+// As the real one: it knows only the addresses, not whose route it is.
+func (f *EC2) DeleteRoute(_ context.Context, in *ec2.DeleteRouteInput, _ ...opt) (*ec2.DeleteRouteOutput, error) {
+	return &ec2.DeleteRouteOutput{}, f.delete("DeleteRoute", *in.RouteTableId+" "+*in.DestinationCidrBlock)
+}
+
+// As the real one: a route to it stays, and leads nowhere from now on.
+func (f *EC2) DeleteVpcPeeringConnection(_ context.Context, in *ec2.DeleteVpcPeeringConnectionInput, _ ...opt) (*ec2.DeleteVpcPeeringConnectionOutput, error) {
+	return &ec2.DeleteVpcPeeringConnectionOutput{}, f.delete("DeleteVpcPeeringConnection", *in.VpcPeeringConnectionId)
 }
 
 func (f *EC2) DetachInternetGateway(_ context.Context, in *ec2.DetachInternetGatewayInput, _ ...opt) (*ec2.DetachInternetGatewayOutput, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if err := f.Fail["DetachInternetGateway"]; err != nil {
 		return nil, err
 	}
@@ -366,7 +470,11 @@ func (f *EC2) DetachInternetGateway(_ context.Context, in *ec2.DetachInternetGat
 }
 
 func (f *EC2) DeleteInternetGateway(_ context.Context, in *ec2.DeleteInternetGatewayInput, _ ...opt) (*ec2.DeleteInternetGatewayOutput, error) {
-	if gateway := f.get(*in.InternetGatewayId); gateway != nil && gateway.VPC != "" {
+	f.mu.Lock()
+	gateway := f.get(*in.InternetGatewayId)
+	attached := gateway != nil && gateway.VPC != ""
+	f.mu.Unlock()
+	if attached {
 		return nil, code("DependencyViolation")
 	}
 	return &ec2.DeleteInternetGatewayOutput{}, f.delete("DeleteInternetGateway", *in.InternetGatewayId)
@@ -377,6 +485,8 @@ func (f *EC2) DeleteNetworkInterface(_ context.Context, in *ec2.DeleteNetworkInt
 }
 
 func (f *EC2) revoke(call, group string, rules []string, egress bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if err := f.Fail[call]; err != nil {
 		return err
 	}
@@ -431,23 +541,48 @@ func (f *EC2) DeleteNetworkInsightsAccessScope(_ context.Context, in *ec2.Delete
 	return &ec2.DeleteNetworkInsightsAccessScopeOutput{}, f.delete("DeleteNetworkInsightsAccessScope", *in.NetworkInsightsAccessScopeId)
 }
 
-// Lab returns one of everything a lab can have, wired together as in AWS. Every ID
-// ends with the lab ID.
-func Lab(labID string) []*Thing {
+// Hub returns what terraform/hub makes, and what AWS adds to it.
+func Hub() []*Thing {
+	things := []*Thing{
+		{Type: "vpc", ID: "vpc-hub"},
+		{Type: "subnet", ID: "subnet-hub", VPC: "vpc-hub"},
+		{Type: "route-table", ID: "rtb-hub", VPC: "vpc-hub"},
+		{Type: "security-group", ID: "sg-hub", VPC: "vpc-hub"},
+		{Type: "instance-connect-endpoint", ID: "eice-hub", VPC: "vpc-hub"},
+	}
+	for _, t := range things {
+		t.Tags = map[string]string{"project": "no-way-out", "layer": "hub"}
+	}
+	return append(things,
+		&Thing{Type: "network-interface", ID: "eni-eice-hub", VPC: "vpc-hub", GoesWith: "eice-hub", MadeByAWS: true},
+		&Thing{Type: "security-group", ID: "sg-default-hub", VPC: "vpc-hub", Default: true},
+		&Thing{Type: "route-table", ID: "rtb-main-hub", VPC: "vpc-hub", Default: true},
+	)
+}
+
+// HubRoute is the route in the hub's table to the lab in this slot.
+func HubRoute(slot int, labID string) *Thing {
+	return &Thing{Type: "route", ID: fmt.Sprintf("rtb-hub 10.20.%d.0/24", slot), Peering: "pcx-" + labID}
+}
+
+// Lab returns one of everything a lab in this slot can have, wired together as in AWS.
+// Every ID ends with the lab ID, but the ID of its route in the hub, which has no tags,
+// ends with its addresses and comes last.
+func Lab(slot int, labID string) []*Thing {
 	id := func(name string) string { return name + "-" + labID }
 	things := []*Thing{
 		// Two groups that name each other in their rules
 		{Type: "security-group", ID: id("sg1"), VPC: id("vpc"), UsedBy: []string{id("i"), id("sgr2")}},
-		{Type: "security-group", ID: id("sg2"), VPC: id("vpc"), UsedBy: []string{id("eice"), id("sgr1")}},
+		{Type: "security-group", ID: id("sg2"), VPC: id("vpc"), UsedBy: []string{id("sgr1")}},
 		{Type: "security-group-rule", ID: id("sgr1"), Group: id("sg1")},
 		{Type: "security-group-rule", ID: id("sgr2"), Group: id("sg2"), Egress: true},
-		{Type: "vpc", ID: id("vpc"), UsedBy: []string{id("subnet"), id("sg1"), id("sg2"), id("rtb"), id("igw")}},
+		{Type: "vpc", ID: id("vpc"), UsedBy: []string{id("subnet"), id("sg1"), id("sg2"), id("rtb"), id("igw"), id("pcx")}},
+		{Type: "vpc-peering-connection", ID: id("pcx"), VPC: id("vpc"), Slow: 1},
 		{Type: "dhcp-options", ID: id("dopt"), UsedBy: []string{id("vpc")}},
 		{Type: "route-table", ID: id("rtb"), VPC: id("vpc"), UsedBy: []string{id("subnet")}},
-		{Type: "subnet", ID: id("subnet"), VPC: id("vpc"), UsedBy: []string{id("eni-i"), id("eni-eice"), id("eni-loose")}},
+		{Type: "subnet", ID: id("subnet"), VPC: id("vpc"), UsedBy: []string{id("eni-i"), id("eni-loose")}},
 		{Type: "internet-gateway", ID: id("igw"), VPC: id("vpc")},
 		{Type: "instance", ID: id("i"), VPC: id("vpc"), Slow: 2},
-		{Type: "instance-connect-endpoint", ID: id("eice"), VPC: id("vpc"), Slow: 3},
 		{Type: "volume", ID: id("vol-root"), GoesWith: id("i")},
 		{Type: "volume", ID: id("vol-loose")},
 		{Type: "network-interface", ID: id("eni-loose"), VPC: id("vpc")},
@@ -457,11 +592,12 @@ func Lab(labID string) []*Thing {
 	for _, t := range things {
 		t.Tags = map[string]string{"project": "no-way-out", "layer": "lab", "lab_id": labID}
 	}
-	// What AWS adds, without our tags
+	// What AWS adds, without our tags, and the routes
 	return append(things,
 		&Thing{Type: "network-interface", ID: id("eni-i"), VPC: id("vpc"), GoesWith: id("i")},
-		&Thing{Type: "network-interface", ID: id("eni-eice"), VPC: id("vpc"), GoesWith: id("eice"), MadeByAWS: true},
 		&Thing{Type: "security-group", ID: id("sg-default"), VPC: id("vpc"), Default: true, GoesWith: id("vpc")},
 		&Thing{Type: "route-table", ID: id("rtb-main"), VPC: id("vpc"), Default: true, GoesWith: id("vpc")},
+		&Thing{Type: "route", ID: id("rtb") + " 10.40.0.0/28", Peering: id("pcx"), GoesWith: id("rtb")},
+		HubRoute(slot, labID),
 	)
 }

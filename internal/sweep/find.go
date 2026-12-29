@@ -22,6 +22,7 @@ type API interface {
 	ec2.DescribeSecurityGroupRulesAPIClient
 	ec2.DescribeSubnetsAPIClient
 	ec2.DescribeRouteTablesAPIClient
+	ec2.DescribeVpcPeeringConnectionsAPIClient
 	ec2.DescribeVpcsAPIClient
 	ec2.DescribeVolumesAPIClient
 	ec2.DescribeDhcpOptionsAPIClient
@@ -32,7 +33,8 @@ type API interface {
 	DescribeAddresses(context.Context, *ec2.DescribeAddressesInput, ...func(*ec2.Options)) (*ec2.DescribeAddressesOutput, error)
 
 	TerminateInstances(context.Context, *ec2.TerminateInstancesInput, ...func(*ec2.Options)) (*ec2.TerminateInstancesOutput, error)
-	DeleteInstanceConnectEndpoint(context.Context, *ec2.DeleteInstanceConnectEndpointInput, ...func(*ec2.Options)) (*ec2.DeleteInstanceConnectEndpointOutput, error)
+	DeleteRoute(context.Context, *ec2.DeleteRouteInput, ...func(*ec2.Options)) (*ec2.DeleteRouteOutput, error)
+	DeleteVpcPeeringConnection(context.Context, *ec2.DeleteVpcPeeringConnectionInput, ...func(*ec2.Options)) (*ec2.DeleteVpcPeeringConnectionOutput, error)
 	DetachInternetGateway(context.Context, *ec2.DetachInternetGatewayInput, ...func(*ec2.Options)) (*ec2.DetachInternetGatewayOutput, error)
 	DeleteInternetGateway(context.Context, *ec2.DeleteInternetGatewayInput, ...func(*ec2.Options)) (*ec2.DeleteInternetGatewayOutput, error)
 	DeleteNetworkInterface(context.Context, *ec2.DeleteNetworkInterfaceInput, ...func(*ec2.Options)) (*ec2.DeleteNetworkInterfaceOutput, error)
@@ -51,10 +53,12 @@ type API interface {
 // thing is a Resource with what we need to know to judge and delete it.
 type thing struct {
 	Resource
-	vpc       string // the network it is in, if any
+	vpc       string // the network it is in, if any. For a peering, the one that asked for it
+	peering   string // for a route: the peering that it leads to, if any
 	project   string // its project tag
 	ours      bool
 	busy      bool // in use or already on its way out, so do not delete it now
+	gone      bool // deleted, but AWS still shows it
 	madeByAWS bool // a network interface that belongs to an AWS service
 	harmless  bool // costs nothing and connects nothing, so only our own ones matter
 }
@@ -86,18 +90,21 @@ func find(ctx context.Context, client API, want func(thing) bool) ([]thing, erro
 	// Networks come last. Then a network interface seen in a brand new network never
 	// looks like a stranger because its network was not on the list yet.
 	for _, list := range []func(context.Context, API, addFunc) error{
-		findMachines, findGateways, findNetworkParts, findStorage, findAnalyses, findNetworks,
+		findMachines, findGateways, findNetworkParts, findPeerings, findStorage, findAnalyses, findNetworks,
 	} {
 		if err := list(ctx, client, add); err != nil {
 			return nil, err
 		}
 	}
 
-	networks := map[string]*thing{}
+	networks, peerings := map[string]*thing{}, map[string]*thing{}
 	for _, t := range all {
 		t.ours = t.project == "no-way-out"
-		if t.Type == "vpc" && t.ours {
+		switch {
+		case t.Type == "vpc" && t.ours:
 			networks[t.ID] = t
+		case t.Type == "vpc-peering-connection" && t.ours && t.Layer == "lab":
+			peerings[t.ID] = t
 		}
 	}
 
@@ -112,7 +119,18 @@ func find(ctx context.Context, client API, want func(thing) bool) ([]thing, erro
 		if !t.ours {
 			t.Layer, t.LabID = "", "" // others may use these tag names too
 		}
-		if want(*t) {
+		if t.Type == "route" {
+			// Every other route goes together with its network. The hub stays, so there each
+			// one counts. A route has no tags: it belongs to the lab of its peering, also if
+			// that is gone already. Without a lab it is the hub's.
+			if t.Layer != "hub" {
+				continue
+			}
+			if peering := peerings[t.peering]; peering != nil {
+				t.Layer, t.LabID = "lab", peering.LabID
+			}
+		}
+		if !t.gone && want(*t) {
 			chosen = append(chosen, *t)
 		}
 	}
@@ -240,13 +258,45 @@ func findNetworkParts(ctx context.Context, client API, add addFunc) error {
 	}
 	return pages(ctx, ec2.NewDescribeRouteTablesPaginator(client, &ec2.DescribeRouteTablesInput{}),
 		func(page *ec2.DescribeRouteTablesOutput) {
-			for _, r := range page.RouteTables {
+			for _, table := range page.RouteTables {
 				main := false
-				for _, a := range r.Associations {
+				for _, a := range table.Associations {
 					main = main || aws.ToBool(a.Main)
 				}
 				if !main {
-					add("route-table", r.RouteTableId, r.VpcId, r.Tags)
+					add("route-table", table.RouteTableId, table.VpcId, table.Tags)
+				}
+				for _, r := range table.Routes {
+					// AWS makes the local one, and it cannot be deleted
+					if aws.ToString(r.GatewayId) != "local" {
+						route := newHubRoute(table, r)
+						add("route", aws.String(route.id()), table.VpcId, nil).peering = route.peering
+					}
+				}
+			}
+		})
+}
+
+// After the route tables. Then a route of a brand new lab never looks like it has none.
+func findPeerings(ctx context.Context, client API, add addFunc) error {
+	return pages(ctx, ec2.NewDescribeVpcPeeringConnectionsPaginator(client, &ec2.DescribeVpcPeeringConnectionsInput{}),
+		func(page *ec2.DescribeVpcPeeringConnectionsOutput) {
+			for _, p := range page.VpcPeeringConnections {
+				var asker *string
+				if p.RequesterVpcInfo != nil {
+					asker = p.RequesterVpcInfo.VpcId
+				}
+				t := add("vpc-peering-connection", p.VpcPeeringConnectionId, asker, p.Tags)
+				if p.Status == nil {
+					continue
+				}
+				switch p.Status.Code {
+				case types.VpcPeeringConnectionStateReasonCodeDeleting:
+					t.busy = true
+				// AWS shows these for hours, and they connect nothing
+				case types.VpcPeeringConnectionStateReasonCodeDeleted, types.VpcPeeringConnectionStateReasonCodeFailed,
+					types.VpcPeeringConnectionStateReasonCodeRejected, types.VpcPeeringConnectionStateReasonCodeExpired:
+					t.gone = true
 				}
 			}
 		})
