@@ -76,3 +76,5 @@ Written in Go and OpenTofu. GitHub [stores no AWS key](docs/github.md), and the 
 | Set it up, in this order | [account](docs/bootstrap.md), [base image](docs/images.md), [delete timer](docs/deletion.md), [listener](docs/listener.md), [hub](docs/hub.md), [GitHub](docs/github.md) |
 | How it works | [seal test](docs/seal-test.md), [packages](docs/packages.md), [AI](docs/ai.md), [made-up company](docs/company.md), [leaks on purpose](docs/leaks.md), [many labs at once](docs/parallel.md), [AWS's analyzer](docs/analyzer.md) |
 | Experiments | [1: a machine without internet](docs/experiment-01.md), [2: killing our own program](docs/experiment-02.md), [3: does the test tell the truth](docs/experiment-03.md), [5: labs side by side](docs/experiment-05.md), [6: tools without internet](docs/experiment-06.md), [7: an AI at work](docs/experiment-07.md) |
+
+[MIT license](LICENSE)

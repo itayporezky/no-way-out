@@ -1,7 +1,7 @@
 # Builds real labs on AWS, tests them and deletes them, several at the same time. Started
 # by hand only. docs/github.md has the setup, the cost, and what happens after a cancel.
 #
-# Everybody can read these logs if the repository becomes public. So private values are
+# Everybody can read these logs, because the repository is public. So private values are
 # secrets, and what 'range' prints goes through scripts/redact.sh.
 name: lab
 run-name: lab ${{ inputs.case }}

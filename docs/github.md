@@ -43,10 +43,10 @@ gh secret list
 
 **Protect `main`.** AWS trusts whatever runs on `main`, so whoever can push there has the rights of
 `range-operator`, and with them the SSH signing key. In the repository's settings, under
-*Rules > Rulesets*, make a branch ruleset for `main` that requires a pull request and the check
-`checks`, and blocks force pushes. GitHub has rulesets for
+*Rules > Rulesets*, make a branch ruleset for `main` that blocks force pushes and deletion. GitHub has rulesets for
 [public repositories, and for private ones only in a paid plan](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets).
-Until then, "only the owner can push" is all that protects it.
+It does not require a pull request, because only the owner can push, and pushes straight to `main`. Before
+anybody else gets that right, also require a pull request with a review.
 
 The three secrets are not passwords: nobody can log in with them. They are secrets and not variables
 because GitHub
@@ -75,7 +75,7 @@ connections. Only one process can count them. It also saves the setup 16 times.
 with the AWS provider. So nine labs need about 7 GB when they are all built at the same moment.
 [A runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) has 16 GB
 for a public repository and 8 GB for a private one. The workflow looks, and takes 9 or 6. This
-repository is private so far, so it was 6. With the demo lab's three machines, `range` itself never takes
+repository was private when we measured, so it was 6. With the demo lab's three machines, `range` itself never takes
 more than 6. When it still had two: [17 labs in 8 minutes 27 seconds](experiment-05.md#result).
 
 **A red job** means that at least one lab did not end as it should: a normal lab that was not
@@ -135,9 +135,9 @@ not commit anything itself, so it needs no right to change the repository.
 
 ## What others can see
 
-Once a repository is public, its
-[old logs are public too](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/managing-repository-settings/setting-repository-visibility).
-So nothing private may be in them today.
+Everybody can read the logs of a public repository, also
+[the old ones from when it was private](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/managing-repository-settings/setting-repository-visibility).
+So nothing private may be in them.
 
 | Private | Kept out of the logs by |
 |---|---|
@@ -146,8 +146,9 @@ So nothing private may be in them today.
 | other addresses (such as the runner's own, IPv4 and IPv6), IDs of AWS resources | `scripts/redact.sh`, which knows their form |
 | the AWS keys | the login action masks them |
 
-A mask only finds the exact text. So look at the logs once before the repository becomes
-public, or delete them: `gh run delete RUN`.
+A mask only finds the exact text. So before this repository became public, we searched the logs of all 32 runs
+for the real values, and for anything that looks like an account ID, an AWS resource or a public address. There was
+nothing. If something private does get into a log, delete it: `gh run delete RUN`.
 
 **The uploaded files are safe by their form.** `report.json` quotes AWS and the lab machines, so
 it stays on the runner and disappears with it. A public file has only times, numbers, and words from
@@ -265,8 +266,8 @@ waiting.
 |---|---|
 | One lab | 4 minutes 39 seconds, 3 of them for the lab, and half a minute for the last job |
 | `all`, 17 labs | 9 minutes 56 seconds, and half a minute for the last job |
-| `all` in GitHub's money, at [$0.006 a minute](https://docs.github.com/en/billing/reference/actions-runner-pricing) | 11 minutes, about 7 cents |
-| Free each month for a private repository | [$12](https://docs.github.com/en/billing/concepts/product-billing/github-actions#included-compute-usage-and-storage), which is 2,000 minutes |
+| GitHub's price for a public repository | [nothing](https://docs.github.com/en/billing/concepts/product-billing/github-actions), for these standard runners |
+| For a private copy, at [$0.006 a minute](https://docs.github.com/en/billing/reference/actions-runner-pricing) | `all` is 11 minutes, about 7 cents. [$12 a month](https://docs.github.com/en/billing/concepts/product-billing/github-actions#included-compute-usage-and-storage) are free |
 
 GitHub rounds every job up to a full minute. The lab job stops after 110 minutes, because its login
 ends after 120.
