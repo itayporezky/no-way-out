@@ -95,7 +95,7 @@ export AWS_PROFILE=range-operator AWS_REGION=us-east-1
 account=$(aws sts get-caller-identity --query Account --output text)
 aws stepfunctions start-execution --name "alert-test-$(date +%s)" \
   --state-machine-arn "arn:aws:states:us-east-1:$account:stateMachine:no-way-out-delete" \
-  --input '{"lab_id":"","expires_at":"2020-01-01T00:00:00Z"}' --query executionArn --output text
+  --input "{\"lab_id\":\"\",\"expires_at\":\"$(date -u -d '+1 minute' +%FT%TZ)\"}" --query executionArn --output text
 ```
 
 It tries 80 times, so wait about 45 minutes. Then an email "a lab was not deleted" must
