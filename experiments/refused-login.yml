@@ -1,0 +1,30 @@
+# Shows that AWS refuses this repository's other branches and its pull requests. It does
+# nothing on main: docs/github.md says how to try it on a temporary branch.
+name: refused-login
+
+on:
+  push:
+    branches: [refused-login]
+  pull_request:
+
+permissions:
+  id-token: write # everything that a real login needs, so that only AWS can say no
+
+jobs:
+  refused:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        id: login
+        continue-on-error: true
+        with:
+          aws-region: us-east-1
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/range-operator
+          disable-retry: true
+      - name: The login must have failed
+        env:
+          OUTCOME: ${{ steps.login.outcome }}
+        run: |
+          echo "login: $OUTCOME"
+          [ "$OUTCOME" = failure ]
