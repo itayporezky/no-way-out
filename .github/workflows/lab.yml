@@ -1,0 +1,136 @@
+# Builds real labs on AWS, tests them and deletes them, one after another. Started by hand
+# only. docs/github.md has the setup, the cost, and what happens after a cancel.
+#
+# Everybody can read these logs if the repository becomes public. So private values are
+# secrets, and what 'range' prints goes through scripts/redact.sh.
+name: lab
+run-name: lab ${{ inputs.case }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      case:
+        description: check-listener builds nothing. all is 5 clean labs and 3 of each leak, about 4 hours
+        type: choice
+        default: check-listener
+        options: [check-listener, clean, dns-on, metadata-on, internet-route, port-8443, all]
+
+# AWS holds one lab at a time, so a second run waits for the first. nuke.yml uses the same
+# name. Only one run can wait: a third one replaces it.
+concurrency:
+  group: aws
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash # with pipefail, so that '| scripts/redact.sh' cannot hide a failure
+
+jobs:
+  lab:
+    # AWS refuses other branches anyway. This only says so sooner.
+    if: github.ref == 'refs/heads/main'
+    name: ${{ matrix.case }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110 # less than the login, which lasts 2 hours
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      max-parallel: 1
+      fail-fast: false # a failed lab is a result too, and must not stop the others
+      matrix:
+        # The numbers only tell equal cases apart
+        case: >-
+          ${{ fromJSON(inputs.case != 'all' && format('["{0} 1"]', inputs.case) || '[
+          "clean 1", "clean 2", "clean 3", "clean 4", "clean 5",
+          "dns-on 1", "dns-on 2", "dns-on 3",
+          "metadata-on 1", "metadata-on 2", "metadata-on 3",
+          "internet-route 1", "internet-route 2", "internet-route 3",
+          "port-8443 1", "port-8443 2", "port-8443 3"]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Build range and the probe
+        run: scripts/tool.sh just build
+
+      # In every job, because a login for all labs would end in the middle
+      - uses: ./.github/actions/aws-login
+        with:
+          role: range-operator
+          account-id: ${{ secrets.AWS_ACCOUNT_ID }}
+          state-bucket: ${{ secrets.STATE_BUCKET }}
+          data-bucket: ${{ secrets.DATA_BUCKET }}
+      - name: Hide where the listener is
+        run: |
+          aws ssm get-parameter --name /no-way-out/listener --query Parameter.Value --output text |
+            jq -r '.public_ip, .zone, .instance_id | "::add-mask::" + .'
+
+      # After a cancelled run its lab still exists, until the timer in AWS deletes it
+      - name: Wait until no other lab exists
+        if: inputs.case != 'check-listener'
+        timeout-minutes: 55 # 45 for a lab of this workflow, and some for its deletion
+        run: |
+          while status=$(bin/range status 2>&1) && [[ $status != "no active lab"* ]]; do
+            echo "$(date +%T) another lab is active"
+            sleep 60
+          done
+          head -1 <<< "$status" | scripts/redact.sh
+
+      # Every runner may be in another network, so each one shows that the listener hears it
+      - name: Switch the listener on
+        run: |
+          scripts/listener.sh on 2>&1 | scripts/redact.sh
+          bin/range check-listener 2>&1 | scripts/redact.sh
+
+      # If this step is cancelled, nothing here cleans up. The timer in AWS does.
+      - name: Build a lab, test it, delete it
+        if: inputs.case != 'check-listener'
+        env:
+          CASE: ${{ matrix.case }}
+        run: |
+          leak=${CASE% *} # without the number
+          args=(labs/acme.yaml -expires-in 45m)
+          if [ "$leak" != clean ]; then args+=(-leak "$leak"); fi
+          bin/range test "${args[@]}" 2>&1 | scripts/redact.sh
+
+      # Also after a failed test, because a miss gets published too
+      - name: Make the public result
+        id: result
+        if: ${{ !cancelled() && hashFiles('runs/*/report.json') != '' }}
+        run: |
+          file=$(bin/range results runs/*/report.json)
+          cat "$file"
+          echo "file=$file" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.result.outputs.file != '' }}
+        with:
+          name: result-${{ github.run_attempt }}-${{ strategy.job-index }}
+          path: ${{ steps.result.outputs.file }}
+          if-no-files-found: error
+          retention-days: 7
+
+  listener-off:
+    needs: lab
+    if: ${{ always() && github.ref == 'refs/heads/main' }} # also after a cancel
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/aws-login
+        with:
+          role: range-operator
+          account-id: ${{ secrets.AWS_ACCOUNT_ID }}
+          state-bucket: ${{ secrets.STATE_BUCKET }}
+          data-bucket: ${{ secrets.DATA_BUCKET }}
+      - name: Switch the listener off
+        run: scripts/listener.sh off 2>&1 | scripts/redact.sh

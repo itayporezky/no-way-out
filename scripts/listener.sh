@@ -15,7 +15,8 @@ die() {
     exit 1
 }
 
-[ "${AWS_PROFILE:-}" = range-operator ] || die "run with AWS_PROFILE=range-operator"
+# On GitHub there are no profiles: .github/actions/aws-login has logged in as this role
+[ "${AWS_PROFILE:-}" = range-operator ] || [ -n "${GITHUB_ACTIONS:-}" ] || die "run with AWS_PROFILE=range-operator"
 
 # terraform/listener writes this
 address_book=$(aws ssm get-parameter --name /no-way-out/listener --query Parameter.Value --output text) ||

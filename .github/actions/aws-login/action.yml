@@ -1,0 +1,43 @@
+# Logs in to AWS as one of the range-* roles, without a stored key: GitHub signs who this
+# job is, and AWS accepts that only from this repository's main branch (docs/github.md).
+# The job needs the permission id-token: write.
+name: AWS login
+description: Logs in to AWS as a range-* role and sets up 'range'
+
+# Actions cannot read secrets themselves, so the workflow passes them in
+inputs:
+  role:
+    description: range-operator or range-read
+    required: true
+  account-id:
+    description: The AWS account
+    required: true
+  state-bucket:
+    description: Bucket of the OpenTofu state
+    required: true
+  data-bucket:
+    description: Bucket of the lock and the baseline
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+      id: login
+      with:
+        aws-region: us-east-1
+        role-to-assume: arn:aws:iam::${{ inputs.account-id }}:role/${{ inputs.role }}
+        # The longest that each role allows
+        role-duration-seconds: ${{ inputs.role == 'range-operator' && 7200 || 3600 }}
+        mask-aws-account-id: true
+        output-credentials: true # only for the end time, which it does not put into the environment
+    - shell: bash
+      env:
+        ENDS: ${{ steps.login.outputs.aws-expiration }}
+        STATE_BUCKET: ${{ inputs.state-bucket }}
+        DATA_BUCKET: ${{ inputs.data-bucket }}
+      run: |
+        # 'range' refuses a login without an end time. The action puts quotes around it.
+        echo "AWS_CREDENTIAL_EXPIRATION=${ENDS//\"/}" >> "$GITHUB_ENV"
+        # The same file as on the laptop, which git ignores
+        jq -n '{state_bucket: env.STATE_BUCKET, data_bucket: env.DATA_BUCKET}' > config.local.json
