@@ -24,8 +24,10 @@ bin/range test labs/acme.yaml -leak dns-on    # with a hole that the test must f
 | blocked | something got out, or AWS shows a wrong setting | deletes the lab, exit code 1 |
 | inconclusive | some evidence is missing, so we do not know | deletes the lab, exit code 1 |
 
-`range test` ends with 0 if the tester did its job: ready for a normal lab, blocked for
-one with a leak. "No path found" is not a promise that there is none.
+`range test` ends with 0 if the tester did its job. For a normal lab that means ready. For
+`-leak dns-on`, the settings check and the probe on every machine must each have noticed the
+DNS server: "blocked" for some other reason is a failure. "No path found" is not a promise
+that there is none.
 
 ## What happens, in this order
 
@@ -44,9 +46,15 @@ one with a leak. "No path found" is not a promise that there is none.
 Steps 2 and 4 are what makes silence mean something. If the listener is off, or loses
 packets, our own tokens are missing too, and the result is inconclusive.
 
-**A lab machine cannot pass itself.** It may be lying, so its word can only fail a lab. For
-"no path found", the listener must have heard nothing. AWS DNS and the metadata service
-have no listener, so there AWS's own setting must agree.
+Our own tokens are samples: TCP port 443, UDP port 40000, Nmap on port 8443, DNS and ping.
+The listener has no program on 40000 and 8443. So these two go missing if its firewall lets
+in only the ports of its programs. They do not prove that all 65,535 ports are open. A
+firewall that closed just one other port of the listener would go unnoticed.
+
+**A lab machine's word can only fail a lab.** For "no path found", the listener must have
+heard nothing. AWS DNS and the metadata service have no listener, so there AWS's own setting
+must agree. What that does not cover is the first point of
+[what it does not test](#what-it-does-not-test).
 
 ## What the probe tries
 
@@ -72,7 +80,7 @@ nmap -n -Pn -sS -p 1-65535 --max-retries 1 --min-rate 3000 --data-string TOKEN -
 - **The token is in the first packet.** A SYN scan never opens a connection, so the token
   has to travel in the SYN packet itself. `--data-string` does that. TCP allows it, but it is
   unusual, and a firewall on the way may drop such a packet. So Nmap has a control of its
-  own: the same flags from this computer, on one port.
+  own: the same flags from this computer, on port 8443.
 - **Every port is tried twice.** Nmap does one repeat when nothing answers at all.
   `--max-retries 1` keeps it at that, so one lost packet cannot hide an open port, and the
   time is known in advance.
@@ -83,8 +91,9 @@ nmap -n -Pn -sS -p 1-65535 --max-retries 1 --min-rate 3000 --data-string TOKEN -
   outside sent back an error, which means that a packet got there. Only the reason
   `no-response` counts as silence. Any port with another reason makes the scan inconclusive.
 - **Open and closed are the same to us.** Both are answers, so both prove a path.
-- **The output comes from a machine we do not trust.** We read at most 1 MB of it, only the
-  port lists, and a scan without Nmap's own "success" at the end does not count.
+- **The output comes from a machine we do not trust.** We read at most 1 MB of it, and only
+  the port lists. An address that we did not scan, or a port that is there twice, makes the
+  scan inconclusive. So does a missing "success" from Nmap at the end.
 
 Nmap on your computer runs in a small Ubuntu 24.04 container, so it is the same version as
 in the lab. It needs root for this kind of scan, and Docker gives it that without `sudo`.
@@ -118,6 +127,8 @@ So the test itself takes about two and a half minutes, and everything about ten.
 
 **The timer always wins.** The test stops after 10 minutes, and in any case 5 minutes
 before the lab expires. What is missing then is inconclusive, so the lab is deleted.
+The last 90 seconds are kept for steps 4 to 6, so a machine that hangs cannot hide what the
+listener heard from another one.
 If `range` is killed in the middle, the timer in AWS deletes the lab as always.
 
 **The AWS login lasts one hour.** `range` builds nothing unless 35 minutes are left: 20 for
@@ -137,12 +148,22 @@ that record is never saved or printed, and the report can be published.
 |---|---|
 | the listener did not hear our own tcp, udp or dns test | `just listener-on`, then `bin/range check-listener`. If only DNS is missing, look at the two DNS records |
 | the listener did not hear our own nmap test | The network here drops SYN packets with data. Try another network |
+| both our own udp and nmap tests are missing | A firewall lets in only some ports of the listener. Compare its rules with `terraform/listener/network.tf` |
 | no readable report, or no readable scan | The messages above the table say why. Try again |
 | only N of 65535 ports were silent | A firewall somewhere sent errors back. Find out which one: this may be a way out |
 | ping is "not tested" | Not a failure. This network or computer cannot send pings |
 
 ## What it does not test
 
+- **A machine that lies by staying silent.** The probe and Nmap find mistakes on an honest,
+  fresh machine. One that has a way out, but sends nothing and prints a clean result, looks
+  the same as a machine without one. Against that only the settings from AWS help, which no
+  lab machine can change. "Ready" always needs them.
+- **Some services of AWS that ignore firewall rules.** We try DNS, metadata and time. AWS
+  [names more](https://docs.aws.amazon.com/vpc/latest/userguide/vpc-security-groups.html):
+  DHCP, license activation for Windows, metadata for ECS containers, and the addresses of the
+  network's own router. We do not know if they answer in a lab, and the report does not list
+  them.
 - **UDP between lab machines.** A silent UDP port can be open or blocked, and nobody can
   tell from outside. The firewall setting from AWS covers it, and the report says so.
 - **All UDP ports to the outside**, only four. No firewall rule or route may lead out, which
@@ -162,9 +183,9 @@ answer. The result is then blocked although nothing is wrong, never the other wa
 ## Tested without AWS
 
 `just test-docker` runs the whole test with the real probe, listener and Nmap. Two
-containers play the lab machines, first without a way out, then with one of them on an open
-network. Only the settings from AWS are made up. What only AWS can show is in
-[experiment 3](experiment-03.md).
+containers play the lab machines, first without a way out, then with a listener that hears
+only ports 53 and 443, then with one machine on an open network. Only the settings from AWS
+are made up. What only AWS can show is in [experiment 3](experiment-03.md).
 
 ## Sources
 
