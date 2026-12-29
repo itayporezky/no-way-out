@@ -16,6 +16,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -175,6 +177,7 @@ func (o *outside) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(r.URL.Path, "/files/"):
 		for name, data := range o.wheels {
 			if strings.HasSuffix(r.URL.Path, "/"+wheelName(name)) {
+				w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 				_, _ = w.Write(data)
 				return
 			}
@@ -418,6 +421,43 @@ func TestPackagesCopyStopsHalfWay(t *testing.T) {
 				t.Error("the next copy is not there")
 			}
 		})
+	}
+}
+
+// Our side goes silent in the middle of a copy, like a laptop that goes to sleep. The copy in
+// the lab must end and give its lock back, or the next one waits.
+func TestPackagesConnectionDies(t *testing.T) {
+	b := openBoxes(t)
+	b.forget()
+	bundle := killBundle(t)
+	endless := bundle
+	endless.Send = slices.Clone(bundle.Send)
+	endless.Send[0].Path, endless.Send[0].Size = "/dev/zero", 1<<40
+
+	server := place.Machine{Login: b.login, Address: b.address}
+	ctx, cancel := context.WithCancel(t.Context())
+	ended := make(chan error, 1)
+	go func() { ended <- server.Place(ctx, endless) }()
+	b.halfWay(ended)
+	// Freeze ssh. The address is only in the network of this test
+	if out, err := exec.CommandContext(t.Context(), "pkill", "-STOP", "-f", "^ssh .* "+regexp.QuoteMeta(b.address)+" sudo range-place$").CombinedOutput(); err != nil {
+		t.Errorf("no ssh to freeze: %v: %s", err, out)
+	}
+
+	// A login of its own: the first one still has its only tunnel
+	other, err := guest.NewLogin(t.Context(), "range", guest.NewEndpoint("eice-0123456789abcdef0", 1), aws.Credentials{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = other.Close() }()
+	limited, stop := context.WithTimeout(t.Context(), 20*time.Second)
+	defer stop()
+	if err := (place.Machine{Login: other, Address: b.address}).Place(limited, bundle); err != nil {
+		t.Errorf("the next copy: %v", err)
+	}
+	cancel()
+	if err := <-ended; err == nil {
+		t.Error("the dead copy looks like a good one")
 	}
 }
 

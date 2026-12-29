@@ -181,6 +181,10 @@ A rename inside one file system happens completely or not at all. pip only finds
 page. So it sees 404 or a page whose files are all there, also after `kill -9`. A file that is
 already there with the same hash stays, and with another hash the copy fails.
 
+**A copy that dies:** if our side goes silent in the middle, the machine ends that login after 45
+seconds, and the lock is free again. One copy may take 20 minutes, so 300 MB need an upload of 250 KB
+per second.
+
 **One gap:** two packages that need each other cannot both come first. After `kill -9` exactly
 between their two pages, the first one is there without the second, until the next copy.
 
@@ -290,8 +294,8 @@ tunnel are fake.
   does not run. Without the limit of two processes it does, so the test would notice.
 - A made-up name, a package that is too new, one that OSV lists as malware, and a request over the
   limit are refused. Requests that pip would never send are dropped, and cost nothing.
-- `kill -9` while the bytes are on the way, and a copy that stops on our side: pip sees nothing of
-  it, and the next copy works.
+- `kill -9` while the bytes are on the way, a copy that stops on our side, and one whose connection
+  dies silently: pip sees nothing of it, and the next copy works.
 - `kill -9` right before each single rename: pip sees nothing yet, or a page whose files are all
   there with the right hash, and never the requested package without what it needs.
 - nginx runs as `www-data` and cannot write to the folders that it serves.

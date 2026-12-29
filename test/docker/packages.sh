@@ -39,6 +39,9 @@ cut_out "^echo \"setup: the AI's user\"" '^echo "setup: boot"' "$work/packages-s
 if ! grep -q '^AllowUsers range$' "$work/range.conf" || ! grep -q /usr/local/sbin/range-place "$work/packages-setup.sh"; then
     die "images/setup.sh does not have these parts any more"
 fi
+# A dead login ends after 3 seconds and not after 45, so that the test for it is fast
+grep -q '^ClientAliveInterval 15$' "$work/range.conf" || die "images/setup.sh keeps dead logins"
+sed -i 's/^ClientAliveInterval 15$/ClientAliveInterval 1/' "$work/range.conf"
 
 ssh-keygen -q -t ed25519 -N '' -C test-ca -f "$work/range-ca"
 docker build --quiet --tag "$name" --file test/docker/packages.Dockerfile "$work" >/dev/null

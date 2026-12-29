@@ -66,6 +66,8 @@ PasswordAuthentication no
 KbdInteractiveAuthentication no
 PermitRootLogin no
 AllowUsers range
+# End a login whose other side is gone, after 45 seconds. A dead copy would keep its lock
+ClientAliveInterval 15
 EOF
 
 # Ubuntu starts sshd at the first connection. Start it at boot instead, so a
@@ -328,7 +330,7 @@ ssh-keygen -lf /etc/ssh/range-ca.pub
 settings=$(sshd -T -C user=range,host=lab,addr=127.0.0.1)
 for line in 'trustedusercakeys /etc/ssh/range-ca.pub' 'authorizedkeysfile none' \
     'authorizedkeyscommand none' 'authenticationmethods publickey' \
-    'passwordauthentication no' 'permitrootlogin no' 'allowusers range'; do
+    'passwordauthentication no' 'permitrootlogin no' 'allowusers range' 'clientaliveinterval 15'; do
     grep -qx "$line" <<<"$settings" || fail "sshd setting is not '$line'"
 done
 
