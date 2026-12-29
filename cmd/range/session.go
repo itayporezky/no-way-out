@@ -34,6 +34,7 @@ type session struct {
 	sfn *sfn.Client
 
 	repo    string // top folder of the repository
+	home    string // top folder of the main clone, which has the files that are not in git
 	buckets struct {
 		State string `json:"state_bucket"`
 		Data  string `json:"data_bucket"`
@@ -116,7 +117,8 @@ func (s *session) findFiles() error {
 	s.repo = repo
 
 	// Only the main clone has this file, and every worktree can find the main clone
-	path := filepath.Join(filepath.Dir(gitDir), "config.local.json")
+	s.home = filepath.Dir(gitDir)
+	path := filepath.Join(s.home, "config.local.json")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return fmt.Errorf("the bucket names are missing, see docs/bootstrap.md: %w", err)

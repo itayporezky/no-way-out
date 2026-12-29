@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -27,63 +26,99 @@ var (
 	errLoginEnded = errors.New("the login has ended. Log in again and start the same command: it goes on where it was")
 )
 
-// importPackages is the command 'range imports LAB_ID'. It brings packages into a lab until
-// Ctrl-C, the end of the lab, or the end of the login. docs/packages.md has the design.
-func importPackages(ctx context.Context, labID string) error {
+// readyLab is a lab that may be used at this moment: our own test found no path out of it, it
+// still exists, and AWS shows the right settings.
+type readyLab struct {
+	*session
+	id, dir   string // dir is runs/LAB_ID
+	file      *labfile.Lab
+	expiresAt time.Time
+	machines  []awscheck.Machine
+	loggedIn  time.Time
+	login     *guest.Login
+	worker    *imports.Worker
+}
+
+// openLab makes all checks, and then logs in. The login may open so many tunnels at once.
+func openLab(ctx context.Context, labID string, tunnels int) (_ *readyLab, err error) {
 	s, err := openSession(ctx, true)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	dir := filepath.Join(s.repo, "runs", labID)
-	lab, err := importable(dir, labID)
+	file, err := importable(dir, labID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	slot, err := slotOf(ctx, s.s3, s.buckets.Data, labID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if slot == nil || time.Now().After(slot.ExpiresAt) {
-		return fmt.Errorf("lab %s does not exist any more", labID)
+		return nil, fmt.Errorf("lab %s does not exist any more", labID)
 	}
 	book, err := findHub(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// The report can be an hour old, so ask AWS again before anything goes in
-	settings, machines := awscheck.Check(ctx, s.ec2, book, labID, lock.Addresses(slot.Slot), lab)
+	settings, machines := awscheck.Check(ctx, s.ec2, book, labID, lock.Addresses(slot.Slot), file)
 	if err := allAsExpected(settings); err != nil {
-		return err
+		return nil, err
 	}
 	log("the lab's settings are still right")
-	server := slices.IndexFunc(machines, func(m awscheck.Machine) bool { return m.Name == labfile.PackagesMachine })
-	if server < 0 {
-		return errors.New("AWS does not show the package server")
-	}
 
-	loggedIn := time.Now()
-	login, err := guest.NewLogin(ctx, "range", guest.NewEndpoint(book.EndpointID, 1), s.keys)
+	lab := &readyLab{session: s, id: labID, dir: dir, file: file, expiresAt: slot.ExpiresAt, machines: machines, loggedIn: time.Now()}
+	server, err := lab.address(labfile.PackagesMachine)
+	if err != nil {
+		return nil, err
+	}
+	if lab.login, err = guest.NewLogin(ctx, "range", guest.NewEndpoint(book.EndpointID, tunnels), s.keys); err != nil {
+		return nil, err
+	}
+	if lab.worker, err = newWorker(dir, server, file, lab.login); err != nil {
+		_ = lab.login.Close()
+		return nil, err
+	}
+	return lab, nil
+}
+
+func (l *readyLab) address(name string) (string, error) {
+	for _, machine := range l.machines {
+		if machine.Name == name {
+			return machine.PrivateIP, nil
+		}
+	}
+	return "", fmt.Errorf("AWS does not show the machine %q", name)
+}
+
+func (l *readyLab) isGone(ctx context.Context) (bool, error) {
+	slot, err := slotOf(ctx, l.s3, l.buckets.Data, l.id)
+	return slot == nil, err
+}
+
+// importPackages is the command 'range imports LAB_ID'. It brings packages into a lab until
+// Ctrl-C, the end of the lab, or the end of the login. docs/packages.md has the design.
+func importPackages(ctx context.Context, labID string) error {
+	lab, err := openLab(ctx, labID, 1)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = login.Close() }()
-	worker, err := newWorker(dir, machines[server].PrivateIP, lab, login)
-	if err != nil {
-		return err
-	}
+	defer func() { _ = lab.login.Close() }()
 
-	end, why := endOf(slot.ExpiresAt, s.ends, loggedIn.Add(guest.Lasts))
+	end, why := endOf(lab.expiresAt, lab.ends, lab.loggedIn.Add(guest.Lasts))
 	limited, cancel := context.WithDeadlineCause(ctx, end, why)
 	defer cancel()
-	log("preparing the container with pip and the list of PyPI's names, which is slow only the first time")
-	if err = worker.Prepare(limited); err == nil {
+	if err = prepare(limited, lab.worker); err == nil {
 		log("waiting for requests from %s, until %s. Ctrl-C stops", labID, clock(end))
-		err = worker.Run(limited)
+		err = lab.worker.Run(limited)
 	}
-	return ending(limited, err, func(ctx context.Context) (bool, error) {
-		slot, err := slotOf(ctx, s.s3, s.buckets.Data, labID)
-		return slot == nil, err
-	})
+	return ending(limited, err, lab.isGone)
+}
+
+func prepare(ctx context.Context, worker *imports.Worker) error {
+	log("preparing the container with pip and the list of PyPI's names, which is slow only the first time")
+	return worker.Prepare(ctx)
 }
 
 // newWorker connects the worker with the lab's package server and with what the user sees.
@@ -109,7 +144,7 @@ func importable(dir, labID string) (*labfile.Lab, error) {
 	for name, into := range map[string]any{"report.json": &report, "lab.json": &lab} {
 		data, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
-			return nil, fmt.Errorf("imports need a lab that 'range create' built and tested on this computer: %w", err)
+			return nil, fmt.Errorf("this needs a lab that 'range create' built and tested on this computer: %w", err)
 		}
 		if err := json.Unmarshal(data, into); err != nil {
 			return nil, fmt.Errorf("read %s of %s: %w", name, labID, err)
@@ -203,7 +238,7 @@ const deleting = 5 * time.Minute
 
 // whySilent returns errLabGone if the lab is being deleted, or else the silence itself.
 func whySilent(ctx context.Context, silence error, gone func(context.Context) (bool, error)) error {
-	log("the package server does not answer. Looking for up to %s if the lab is being deleted", deleting)
+	log("the lab does not answer. Looking for up to %s if it is being deleted", deleting)
 	ctx, cancel := context.WithTimeout(ctx, deleting)
 	defer cancel()
 	for {

@@ -32,6 +32,10 @@ const usage = `usage:
                                        at once
   range imports LAB_ID                 bring the Python packages that a lab asks for into it,
                                        after our checks. Runs until Ctrl-C or the lab's end
+  range ai LAB_ID [-model NAME]        let an AI look for the company's secret in a lab, and
+                                       bring in the packages that it asks for. Costs money, up
+                                       to the limit in the lab file. -model takes another model
+                                       from https://openrouter.ai/models for this run
   range check-listener                 see if the listener outside hears this computer
   range delete [LAB_ID]                delete a lab now. LAB_ID is needed if there are several
   range status                         all labs, their time left, and what exists
@@ -41,7 +45,7 @@ const usage = `usage:
                                        test-TIME.json files, and write docs/results.md.
                                        -check: is that file up to date?
 
-create, test, imports, check-listener, delete and nuke yes need AWS_PROFILE=range-operator.
+create, test, imports, ai, check-listener, delete and nuke yes need AWS_PROFILE=range-operator.
 audit needs range-read, and range-admin to save the baseline. status and a plain nuke work
 with all three. results needs no login.
 `
@@ -118,13 +122,17 @@ func run(ctx context.Context, args []string) error {
 		defer stop()
 		return build(ctx, order{file: words[0], expiresIn: *expiresIn, labs: labs, parallel: *parallel})
 
-	case "imports":
+	case "imports", "ai":
+		model := ""
+		if name == "ai" {
+			flags.StringVar(&model, "model", "", "")
+		}
 		words, err := parse(flags, args, 1)
 		if err != nil {
 			return err
 		}
 		if len(words) == 0 {
-			return badInput("imports needs a lab ID")
+			return badInput("%s needs a lab ID", name)
 		}
 		// It becomes the name of a folder
 		if !labIDPattern.MatchString(words[0]) {
@@ -133,6 +141,9 @@ func run(ctx context.Context, args []string) error {
 		// It deletes its SSH login at the end, also after Ctrl-C
 		ctx, stop := catchCtrlC(ctx)
 		defer stop()
+		if name == "ai" {
+			return letAIWork(ctx, words[0], model)
+		}
 		return importPackages(ctx, words[0])
 
 	case "check-listener":
