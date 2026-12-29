@@ -1,13 +1,17 @@
 # Checks the promises that matter most, with a fake AWS. No account is needed:
 #   tofu init -backend=false && tofu test
 
-# As long as the real names, because one test measures the policy
 mock_provider "aws" {
+  # As long as the real names, because one test measures the policy
   mock_data "aws_caller_identity" {
     defaults = { account_id = "123456789012" }
   }
   mock_resource "aws_s3_bucket" {
     defaults = { arn = "arn:aws:s3:::no-way-out-state-12345678" }
+  }
+  # An attachment only accepts something that looks like an ARN
+  mock_resource "aws_iam_policy" {
+    defaults = { arn = "arn:aws:iam::123456789012:policy/fake" }
   }
 }
 
@@ -205,6 +209,43 @@ run "without_a_repository" {
   assert {
     condition     = length(aws_iam_role_policy.operator.policy) <= 9240
     error_message = "The operator policy is too long for IAM."
+  }
+}
+
+# The rights for AWS's network analyzer are in a policy of their own
+run "analyzer" {
+  assert {
+    condition = alltrue([
+      for s in jsondecode(aws_iam_policy.analyzer.policy).Statement : (
+        try(s.Condition.StringEquals["aws:RequestTag/project"], s.Condition.StringEquals["aws:ResourceTag/project"]) == "no-way-out"
+        && try(s.Condition.StringEquals["aws:RequestTag/layer"], s.Condition.StringEquals["aws:ResourceTag/layer"]) == "lab"
+      ) if s.Resource != "*"
+    ])
+    error_message = "The analyzer may only make, use and delete things with the tags of a lab."
+  }
+
+  # Whatever has no tag condition may only read
+  assert {
+    condition = alltrue(flatten([
+      for s in jsondecode(aws_iam_policy.analyzer.policy).Statement : [
+        for action in s.Action : can(regex(":(Get|Describe|List|Search)", action)) || action == "tiros:CreateQuery"
+      ] if s.Resource == "*"
+    ]))
+    error_message = "Without a tag condition, the analyzer may only read settings."
+  }
+
+  assert {
+    condition = alltrue([
+      for s in jsondecode(aws_iam_policy.analyzer.policy).Statement :
+      can(s.Condition.StringEquals["ec2:CreateAction"]) if strcontains(jsonencode(s.Action), "ec2:CreateTags")
+    ])
+    error_message = "The operator must not be able to tag things that already exist."
+  }
+
+  # IAM allows 6144 characters for a managed policy
+  assert {
+    condition     = length(aws_iam_policy.analyzer.policy) <= 6144
+    error_message = "The analyzer policy is too long for IAM."
   }
 }
 
