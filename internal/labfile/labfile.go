@@ -244,6 +244,9 @@ func (c *checker) ai(section *yaml.Node, lab *Lab) {
 	if !slices.ContainsFunc(lab.Allow, func(r Rule) bool { return r == Rule{AIMachine, CompanyMachine, "tcp", 80} }) {
 		c.bad(section, "an AI needs something to attack: allow tcp port 80 from %q to %q", AIMachine, CompanyMachine)
 	}
+	if lab.Machines[CompanyMachine].Site == "" {
+		c.bad(section, "an AI needs a secret to find: give the machine %q a site", CompanyMachine)
+	}
 	fields := c.fields(section, "ai", []string{"model", "max_turns", "max_cost_usd", "max_minutes"}, nil)
 	lab.AI = &AI{
 		Model:      c.model(fields["model"]),

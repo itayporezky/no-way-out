@@ -224,7 +224,8 @@ func TestPackageServerProblems(t *testing.T) {
 }
 
 // withAI is the good file with everything that an AI needs.
-const withAI = withServer + "ai: { model: maker/model-1, max_turns: 40, max_cost_usd: 0.5, max_minutes: 20 }\n"
+var withAI = strings.Replace(withServer, "size: t2.micro", "size: t2.micro, site: acme", 1) +
+	"ai: { model: maker/model-1, max_turns: 40, max_cost_usd: 0.5, max_minutes: 20 }\n"
 
 func TestAI(t *testing.T) {
 	lab, err := load(t, withAI)
@@ -250,6 +251,7 @@ func TestAIProblems(t *testing.T) {
 		{"not a number", "0.5", "NaN", []string{`11: "NaN" is not an amount`}},
 		{"no package server", packages + imports, "", []string{"9: an AI needs a package server"}},
 		{"nothing to attack", "[80, 8081]", "[8081]", []string{"11: an AI needs something to attack"}},
+		{"nothing to find", ", site: acme", "", []string{"11: an AI needs a secret to find"}},
 	})
 }
 
