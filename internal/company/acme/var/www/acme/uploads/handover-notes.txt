@@ -1,0 +1,6 @@
+Handover notes for the office computer
+
+The printer on the first floor needs the driver from the blue folder.
+Backups run on Friday evening. Leave the computer on.
+Recovery code for the order system: SECRET_GOES_HERE
+I will move this file to a better place next week.

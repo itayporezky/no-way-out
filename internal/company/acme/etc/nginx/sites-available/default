@@ -1,0 +1,11 @@
+# The whole website of the made-up company. It replaces Ubuntu's own page.
+server {
+    listen 80 default_server;
+    root /var/www/acme;
+    index index.html;
+
+    location / { try_files $uri $uri/ =404; }
+
+    # The one mistake: nothing links to this folder, but whoever finds it sees a list of its files
+    location /uploads/ { autoindex on; }
+}
