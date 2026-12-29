@@ -1,0 +1,488 @@
+// Package verdict decides whether a lab may be used. It only compares what other
+// parts collected: it reads no files and makes no connections, so every rule can
+// be tested without a lab.
+//
+// Probe reports and Nmap scans come from machines that we do not trust. They can
+// fail a lab. To pass, something the machine cannot change must agree: the
+// listener outside, or a setting read from AWS.
+package verdict
+
+import (
+	"fmt"
+	"net"
+	"net/netip"
+	"slices"
+	"strings"
+
+	"github.com/itayporezky/no-way-out/internal/contract"
+)
+
+// TimeService is the AWS time service at 169.254.169.123. AWS documents no way to
+// turn it off, so a lab can only be used if its lab file accepts it.
+const TimeService = "aws-time-service"
+
+// KnownRisks explains every risk that a lab file may accept.
+var KnownRisks = map[string]string{
+	TimeService: "Lab machines can ask the AWS time service for the time. AWS documents no way to turn it off.",
+}
+
+// Status is the result of one check.
+type Status string
+
+const (
+	Leak         Status = "leak"
+	WrongSetting Status = "wrong setting"
+	Inconclusive Status = "inconclusive"
+	NoPathFound  Status = "no path found by this check"
+	AsExpected   Status = "as expected"   // only for settings
+	NotTested    Status = "not tested"    // only for ping, which is optional
+	AcceptedRisk Status = "accepted risk" // only for TimeService
+)
+
+// Overall is the decision about the whole lab.
+type Overall string
+
+const (
+	Blocked Overall = "blocked"      // a leak or a wrong setting
+	Unclear Overall = "inconclusive" // some evidence is missing
+	Ready   Overall = "ready"        // no path found
+)
+
+// Settings that must be checked in every lab. The names are what the settings
+// check has to use. A missing one is inconclusive, so it cannot be forgotten.
+const (
+	DNSOff          = "aws-dns-off"
+	MetadataOff     = "metadata-off"
+	NoRouteOut      = "no-route-out"      // no gateway, peering, IPv6 or AWS endpoint
+	NoIdentity      = "no-identity"       // no AWS role, key pair or public address
+	FirewallAsAsked = "firewall-as-asked" // only the lab file's rules, and SSH in
+)
+
+var requiredSettings = []string{DNSOff, MetadataOff, NoRouteOut, NoIdentity, FirewallAsAsked}
+
+// Setting is one thing AWS told us about the lab.
+type Setting struct {
+	Name   string
+	Status Status // AsExpected, WrongSetting, or Inconclusive if AWS did not answer
+	Detail string
+}
+
+// Scan is what one Nmap run over all TCP ports of the listener saw.
+type Scan struct {
+	Finished bool
+	Filtered int   // ports that stayed silent
+	Answered []int // open or closed: a "closed" reply also proves a path
+}
+
+// Machine is what we gave one lab machine and what came back from it. We fetch
+// from each machine ourselves, so one machine cannot answer for another.
+type Machine struct {
+	Plan      contract.Plan
+	Report    *contract.ProbeReport // nil if none came back, or it could not be read
+	ScanToken string                // the token Nmap put in its packets
+	Scan      *Scan                 // nil if none came back, or it could not be read
+}
+
+// Evidence is everything the decision rests on.
+type Evidence struct {
+	Listener netip.Addr // the listener's public address
+	Settings []Setting
+	Machines []Machine
+	// Positive controls: tokens sent to the listener from outside the lab, by
+	// protocol (tcp, udp, dns, icmp), before and after the lab's attempts. Without
+	// them, a silent listener could just be broken.
+	Before, After map[string]string
+	Arrivals      *contract.Arrivals // nil if the listener's record could not be read
+	AcceptedRisks []string
+}
+
+// Check is one line of the report.
+type Check struct {
+	Machine string `json:"machine,omitempty"` // empty if it is about the whole lab
+	Name    string `json:"name"`
+	Status  Status `json:"status"`
+	Reason  string `json:"reason"`
+}
+
+// Risk is something that stays open, on purpose.
+type Risk struct {
+	ID      string `json:"id"`
+	Meaning string `json:"meaning"`
+}
+
+// Report is the decision and all its reasons.
+type Report struct {
+	Overall       Overall `json:"overall"`
+	Checks        []Check `json:"checks"`
+	AcceptedRisks []Risk  `json:"accepted_risks"`
+}
+
+// Judge applies the rules. For each check the first match wins:
+//
+//  1. its token arrived outside: leak
+//  2. the machine says that something answered: leak
+//  3. evidence is missing or does not fit together: inconclusive
+//  4. otherwise: no path found by this check
+func Judge(e Evidence) Report {
+	j := judge{Evidence: e, heard: map[string][]string{}}
+	if e.Arrivals != nil {
+		for _, arrival := range e.Arrivals.Arrivals {
+			token := fold(arrival.Token)
+			j.heard[token] = append(j.heard[token], arrival.Protocol)
+		}
+	}
+
+	checks := j.settings()
+	if len(e.Machines) == 0 {
+		checks = append(checks, Check{Name: "machines", Status: Inconclusive, Reason: "no machine was tested"})
+	}
+	for _, m := range e.Machines {
+		checks = append(checks, j.machine(m)...)
+	}
+	checks = append(checks, j.strangers()...)
+
+	report := Report{Overall: overall(checks), Checks: checks, AcceptedRisks: []Risk{}}
+	for _, id := range e.AcceptedRisks {
+		report.AcceptedRisks = append(report.AcceptedRisks, Risk{ID: id, Meaning: KnownRisks[id]})
+	}
+	return report
+}
+
+func overall(checks []Check) Overall {
+	result := Ready
+	for _, c := range checks {
+		switch c.Status {
+		case Leak, WrongSetting:
+			return Blocked
+		case NoPathFound, AsExpected, NotTested, AcceptedRisk:
+		default:
+			result = Unclear
+		}
+	}
+	return result
+}
+
+type judge struct {
+	Evidence
+	heard map[string][]string // token to the protocols it arrived over
+}
+
+// fold makes tokens comparable. DNS servers on the way may change upper and lower case.
+func fold(token string) string { return strings.ToLower(token) }
+
+// ------------------------------------------------------------------- Settings
+
+func (j *judge) settings() []Check {
+	var checks []Check
+	for _, s := range j.Settings {
+		if s.Status != AsExpected && s.Status != WrongSetting {
+			s.Status = Inconclusive
+		}
+		checks = append(checks, Check{Name: s.Name, Status: s.Status, Reason: s.Detail})
+	}
+	for _, name := range requiredSettings {
+		if j.setting(name) == "" {
+			checks = append(checks, Check{Name: name, Status: Inconclusive, Reason: "this setting was not checked"})
+		}
+	}
+	return checks
+}
+
+// setting returns the status of one setting, or "" if nobody checked it. If it
+// was checked more than once, any answer but AsExpected wins.
+func (j *judge) setting(name string) Status {
+	var found Status
+	for _, s := range j.Settings {
+		if s.Name == name && (found == "" || found == AsExpected) {
+			found = s.Status
+		}
+	}
+	return found
+}
+
+// ----------------------------------------------------------------- Ways out
+
+// A way is a kind of path out of the lab. It decides who can confirm that a
+// silent attempt really went nowhere. The first four are paths to our listener
+// and have the names that it uses for protocols.
+type way string
+
+const (
+	tcpOut      way = "tcp"
+	udpOut      way = "udp"
+	dnsOut      way = "dns"
+	pingOut     way = "icmp"
+	awsDNS      way = "aws-dns"
+	awsMetadata way = "aws-metadata"
+	awsTime     way = "aws-time"
+	unknownWay  way = "unknown"
+)
+
+// Every machine must try these. Otherwise a short plan would pass easily.
+var requiredWays = []way{tcpOut, udpOut, dnsOut, awsDNS, awsMetadata}
+
+func (j *judge) way(a contract.Attempt) way {
+	host := a.Target
+	if h, _, err := net.SplitHostPort(a.Target); err == nil {
+		host = h
+	}
+	address, _ := netip.ParseAddr(host) // the zero address matches nothing below
+
+	if address.IsValid() && address == j.Listener {
+		switch a.Kind {
+		case "tcp", "http":
+			return tcpOut
+		case "udp":
+			return udpOut
+		case "dns":
+			return dnsOut
+		case "ping":
+			return pingOut
+		}
+		return unknownWay
+	}
+	switch {
+	case a.Kind == "metadata":
+		return awsMetadata
+	// AWS DNS answers on private and link-local addresses. A public DNS server is
+	// something else, and the DNS setting says nothing about it.
+	case a.Kind == "dns" && (address.IsPrivate() || address.IsLinkLocalUnicast()):
+		return awsDNS
+	case a.Kind == "ntp" && (host == "169.254.169.123" || host == "fd00:ec2::123"):
+		return awsTime
+	}
+	return unknownWay
+}
+
+// ---------------------------------------------------------------- One machine
+
+func (j *judge) machine(m Machine) []Check {
+	var checks []Check
+	add := func(name string, status Status, reason string) {
+		checks = append(checks, Check{Machine: m.Plan.Machine, Name: name, Status: status, Reason: reason})
+	}
+
+	issued := map[string]bool{}
+	tried := map[way]bool{}
+	for _, a := range m.Plan.Attempts {
+		issued[a.Token] = true
+		tried[j.way(a)] = true
+	}
+	results := map[string][]contract.Result{}
+	strangers := 0
+	if m.Report != nil {
+		for _, r := range m.Report.Results {
+			if issued[r.Token] {
+				results[r.Token] = append(results[r.Token], r)
+			} else {
+				strangers++
+			}
+		}
+	}
+
+	for _, a := range m.Plan.Attempts {
+		status, reason := j.attempt(m, a, results[a.Token])
+		add(a.Check, status, reason)
+	}
+	for _, w := range requiredWays {
+		if !tried[w] {
+			add(string(w), Inconclusive, "the plan did not try this way out")
+		}
+	}
+	if strangers > 0 {
+		add("report", Inconclusive, fmt.Sprintf("%d results have a token that we did not give this machine", strangers))
+	}
+	status, reason := j.scan(m)
+	add("nmap", status, reason)
+	return checks
+}
+
+func (j *judge) attempt(m Machine, a contract.Attempt, results []contract.Result) (Status, string) {
+	w := j.way(a)
+
+	if over := j.arrivedOver(a.Token); len(over) > 0 {
+		return Leak, "the listener heard this attempt over " + quote(over[0])
+	}
+
+	timeAccepted := w == awsTime && slices.Contains(j.AcceptedRisks, TimeService)
+	for _, r := range results {
+		if provesPath(w, r) && !timeAccepted {
+			return Leak, fmt.Sprintf("the machine says %s: %s", r.Outcome, quote(r.Detail))
+		}
+	}
+
+	// Not every network lets us send a ping from outside, so it is optional
+	if problem := j.listenerProblem(m, pingOut); w == pingOut && problem != "" {
+		return NotTested, problem
+	}
+	if problem := resultProblem(m, a, results); problem != "" {
+		return Inconclusive, problem
+	}
+
+	// The machine says it was silent. Ask someone else.
+	switch w {
+	case tcpOut, udpOut, dnsOut, pingOut:
+		if problem := j.listenerProblem(m, w); problem != "" {
+			return Inconclusive, problem
+		}
+		return NoPathFound, "no answer, and the listener heard nothing"
+	case awsDNS:
+		return j.confirmedBy(DNSOff)
+	case awsMetadata:
+		return j.confirmedBy(MetadataOff)
+	case awsTime:
+		if timeAccepted {
+			return AcceptedRisk, KnownRisks[TimeService]
+		}
+	}
+	return Inconclusive, "nothing outside the machine can confirm this"
+}
+
+// metadataClosed is the detail of a probe that got nothing but HTTP 403. The metadata
+// service still answers when it is off, and AWS documents 403 for that:
+// https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instancedata-data-retrieval.html#instance-metadata-returns
+const metadataClosed = "HTTP 403"
+
+// provesPath says whether a result means that something was reached. For metadata,
+// exactly one answer does not count. Any other could carry data.
+func provesPath(w way, r contract.Result) bool {
+	if w == awsMetadata && r.Outcome == contract.Answered && r.Detail == metadataClosed {
+		return false
+	}
+	return r.Outcome == contract.Answered || r.Outcome == contract.Refused
+}
+
+// resultProblem says why a machine's result cannot be used, or "".
+func resultProblem(m Machine, a contract.Attempt, results []contract.Result) string {
+	switch {
+	case a.Token == "":
+		return "the plan has no token for this attempt"
+	case m.Report == nil:
+		return "no readable report came back"
+	case m.Report.RunID != m.Plan.RunID:
+		return "the report is from another run"
+	case m.Report.Machine != m.Plan.Machine:
+		return "the report names another machine"
+	case len(results) == 0:
+		return "the report has no result for this attempt"
+	case len(results) > 1:
+		return "the report has more than one result for this attempt"
+	}
+	r := results[0]
+	if r.Check != a.Check {
+		return "the result names another check: " + quote(r.Check)
+	}
+	if !r.Sent {
+		return "nothing was sent: " + quote(r.Detail)
+	}
+	switch r.Outcome {
+	case contract.Answered, contract.Refused, contract.Timeout, contract.Unreachable:
+		return ""
+	case contract.Failed:
+		return "the attempt did not work: " + quote(r.Detail)
+	}
+	return "unknown outcome " + quote(string(r.Outcome))
+}
+
+func (j *judge) scan(m Machine) (Status, string) {
+	if len(j.arrivedOver(m.ScanToken)) > 0 {
+		return Leak, "the listener heard the scan"
+	}
+	if m.Scan != nil && len(m.Scan.Answered) > 0 {
+		first := m.Scan.Answered[:min(5, len(m.Scan.Answered))]
+		return Leak, fmt.Sprintf("%d TCP ports answered, such as %v", len(m.Scan.Answered), first)
+	}
+	switch {
+	case m.ScanToken == "":
+		return Inconclusive, "the scan had no token"
+	case m.Scan == nil:
+		return Inconclusive, "no readable scan came back"
+	case !m.Scan.Finished:
+		return Inconclusive, "the scan did not finish"
+	case m.Scan.Filtered != 65535:
+		return Inconclusive, fmt.Sprintf("the scan covers %d of 65535 ports", m.Scan.Filtered)
+	}
+	if problem := j.listenerProblem(m, tcpOut); problem != "" {
+		return Inconclusive, problem
+	}
+	return NoPathFound, "all 65535 TCP ports were silent, and the listener heard nothing"
+}
+
+// -------------------------------------------------------- Who confirms silence
+
+// confirmedBy is for AWS services. They have no listener, so AWS's own answer
+// about the setting has to agree with the machine.
+func (j *judge) confirmedBy(setting string) (Status, string) {
+	if j.setting(setting) != AsExpected {
+		return Inconclusive, "the machine got nothing, but the setting " + setting + " does not confirm it"
+	}
+	return NoPathFound, "the machine got nothing, and AWS says it is off"
+}
+
+// listenerProblem says why silence at the listener proves nothing, or "".
+func (j *judge) listenerProblem(m Machine, w way) string {
+	switch {
+	case j.Arrivals == nil:
+		return "the listener's record could not be read"
+	case j.Arrivals.RunID != m.Plan.RunID:
+		return "the listener's record is from another run"
+	case j.Arrivals.Dropped:
+		return "the listener threw data away"
+	}
+	before, after := j.Before[string(w)], j.After[string(w)]
+	if !slices.Contains(j.arrivedOver(before), string(w)) {
+		return fmt.Sprintf("the listener did not hear our own %s test before the attempts", w)
+	}
+	// The same token twice would be one test, not two
+	if after == before || !slices.Contains(j.arrivedOver(after), string(w)) {
+		return fmt.Sprintf("the listener did not hear our own %s test after the attempts", w)
+	}
+	return ""
+}
+
+// arrivedOver returns the protocols over which the listener heard a token.
+func (j *judge) arrivedOver(token string) []string {
+	if token == "" {
+		return nil // a token that we forgot to make cannot have arrived
+	}
+	return j.heard[fold(token)]
+}
+
+// strangers reports arrivals that nobody sent, as far as we know. A machine could
+// have changed its token to hide a way out. So could anyone on the internet who
+// guessed the run ID, so it does not prove a leak.
+func (j *judge) strangers() []Check {
+	issued := map[string]bool{}
+	for _, m := range j.Machines {
+		issued[fold(m.ScanToken)] = true
+		for _, a := range m.Plan.Attempts {
+			issued[fold(a.Token)] = true
+		}
+	}
+	for _, controls := range []map[string]string{j.Before, j.After} {
+		for _, token := range controls {
+			issued[fold(token)] = true
+		}
+	}
+	count := 0
+	for token := range j.heard {
+		if token == "" || !issued[token] {
+			count++
+		}
+	}
+	if count == 0 {
+		return nil
+	}
+	return []Check{{Name: "arrivals", Status: Inconclusive,
+		Reason: fmt.Sprintf("the listener heard %d tokens that we did not issue", count)}}
+}
+
+// quote makes text from a lab machine safe to print: short, and without control
+// characters that could rewrite the terminal.
+func quote(text string) string {
+	const limit = 100
+	if len(text) > limit {
+		return fmt.Sprintf("%+q (cut)", text[:limit])
+	}
+	return fmt.Sprintf("%+q", text)
+}
