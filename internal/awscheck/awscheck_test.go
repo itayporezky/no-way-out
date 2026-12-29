@@ -176,7 +176,7 @@ func cleanLab() *fake {
 		rules: []types.SecurityGroupRule{
 			rule("sg-other", true, 443, "0.0.0.0/0"), rule("sg-default", true, 0, "0.0.0.0/0"),
 			rule("sg-hub", true, 22, "10.20.0.0/16"), rule("sg-m", false, 22, "sg-hub"),
-			rule("sg-ai", true, 80, "sg-company"), rule("sg-company", false, 80, "sg-ai"),
+			rule("sg-ai", true, 80, "10.20.3.11/32"), rule("sg-company", false, 80, "sg-ai"),
 		},
 		internet:  []types.InternetGateway{{InternetGatewayId: aws.String("igw-other"), Attachments: []types.InternetGatewayAttachment{{VpcId: other}}}},
 		nat:       []types.NatGateway{{NatGatewayId: aws.String("nat-other"), VpcId: other}},
@@ -423,6 +423,15 @@ func TestWrongSettings(t *testing.T) {
 		}},
 		{"rule from the default group", verdict.FirewallAsAsked, func(f *fake) {
 			f.rules = append(f.rules, rule("sg-m", false, 22, "sg-default"))
+		}},
+		{"rule to a group instead of the one address", verdict.FirewallAsAsked, func(f *fake) {
+			f.rules[4] = rule("sg-ai", true, 80, "sg-company")
+		}},
+		{"rule to the wrong machine", verdict.FirewallAsAsked, func(f *fake) {
+			f.rules[4] = rule("sg-ai", true, 80, "10.20.3.10/32")
+		}},
+		{"rule to the whole network", verdict.FirewallAsAsked, func(f *fake) {
+			f.rules[4] = rule("sg-ai", true, 80, "10.20.3.0/24")
 		}},
 		{"wider port range", verdict.FirewallAsAsked, func(f *fake) { f.rules[4].ToPort = aws.Int32(90) }},
 		{"another protocol", verdict.FirewallAsAsked, func(f *fake) { f.rules[4].IpProtocol = aws.String("-1") }},

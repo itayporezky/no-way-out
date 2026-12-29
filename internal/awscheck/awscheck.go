@@ -116,7 +116,6 @@ func Check(ctx context.Context, client EC2, book hub.Book, labID string, address
 		hub.unknown("links to other networks", noLinks)
 	}
 	c.checkRoutes(route, hub, link)
-	groups := c.checkGroups(firewall, hub)
 
 	// Each of these lists is evidence for several settings, so if AWS does not give
 	// one, none of those settings may pass.
@@ -133,6 +132,7 @@ func Check(ctx context.Context, client EC2, book hub.Book, labID string, address
 			s.unknown("machines", noInstances)
 		}
 	}
+	groups := c.checkGroups(firewall, hub, machines, noInstances)
 	if noCards != nil {
 		for _, s := range []*setting{identity, firewall, hub} {
 			s.unknown("network interfaces", noCards)

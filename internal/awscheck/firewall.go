@@ -25,7 +25,7 @@ func ownGroup(machine string) string { return "machine-" + machine }
 // checkGroups compares the groups and their rules with the lab file, and those of the hub
 // with the one that it should have. It returns the short names of the groups that belong
 // here, by ID, or nil if AWS did not list the groups.
-func (c *checker) checkGroups(s, hub *setting) map[string]string {
+func (c *checker) checkGroups(s, hub *setting, machines []Machine, noMachines error) map[string]string {
 	groups, err := list(c.ctx, ec2.NewDescribeSecurityGroupsPaginator(c.client, &ec2.DescribeSecurityGroupsInput{}),
 		func(p *ec2.DescribeSecurityGroupsOutput) []types.SecurityGroup { return p.SecurityGroups })
 	if err != nil {
@@ -77,15 +77,19 @@ func (c *checker) checkGroups(s, hub *setting) map[string]string {
 		hub.wrong("the hub's security group is missing")
 	}
 
-	c.checkRules(s, hub, filled, short)
+	c.checkRules(s, hub, filled, short, machines, noMachines)
 	return short
 }
 
-func (c *checker) checkRules(s, hub *setting, groups []string, short map[string]string) {
+func (c *checker) checkRules(s, hub *setting, groups []string, short map[string]string, machines []Machine, noMachines error) {
+	address := map[string]string{}
+	for _, m := range machines {
+		address[m.Name] = m.PrivateIP + "/32"
+	}
 	want := map[string]bool{"machines in tcp 22-22 hub": true}
 	for _, r := range c.lab.Allow {
 		ports := fmt.Sprintf("%s %d-%d", r.Protocol, r.Port, r.Port)
-		want[fmt.Sprintf("%s out %s %s", ownGroup(r.From), ports, ownGroup(r.To))] = true
+		want[fmt.Sprintf("%s out %s %s", ownGroup(r.From), ports, cmp.Or(address[r.To], "the address of "+r.To))] = true
 		want[fmt.Sprintf("%s in %s %s", ownGroup(r.To), ports, ownGroup(r.From))] = true
 	}
 
@@ -105,7 +109,11 @@ func (c *checker) checkRules(s, hub *setting, groups []string, short map[string]
 			ofLab = append(ofLab, r)
 		}
 	}
-	compareRules(s, ofLab, short, want)
+	// Without the machines' addresses, every rule between them would look wrong. Check has
+	// already noted that they are unknown, so this setting cannot pass.
+	if noMachines == nil {
+		compareRules(s, ofLab, short, want)
+	}
 	compareRules(hub, ofHub, short, map[string]bool{"hub out tcp 22-22 " + labRanges.String(): true})
 }
 

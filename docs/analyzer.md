@@ -77,8 +77,14 @@ and a second opinion should also find what we did not think of.
 ## The peering
 
 Every lab has a [peering](parallel.md) to the hub, and a peering is one of the five ends that we ask
-about. We expect "no path found" for a normal lab all the same, because no firewall rule of a lab
-machine lets anything out to it. That is not tried yet.
+about. In our first normal labs AWS did report a path to it, on port 80. The lab file lets the AI
+machine reach port 80 of the company machine, and that rule named the company's security group.
+The analyzer does not look up who is in the group, so to it the rule leads anywhere that has a route.
+Security groups themselves do:
+[only the addresses of the group's members count](https://docs.aws.amazon.com/vpc/latest/userguide/security-group-rules.html).
+
+The rule now names the one address of the company machine, and we expect "no path found" for a
+normal lab. A second opinion that always finds something is no use.
 
 ## What it cannot see
 

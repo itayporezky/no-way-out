@@ -62,17 +62,18 @@ locals {
   allow = { for rule in var.allow : "${rule.from}/${rule.to}/${rule.protocol}/${rule.port}" => rule }
 }
 
-# Each connection needs a rule at both ends. Both name a group, not an address, so
-# they can never reach anything outside this network.
+# Each connection needs a rule at both ends. The way out names the one address of the
+# receiver. With its group instead, AWS Network Access Analyzer reports a path to the hub:
+# it does not look up who is in the group. docs/analyzer.md has the example.
 resource "aws_vpc_security_group_egress_rule" "allowed" {
   for_each = local.allow
 
-  security_group_id            = aws_security_group.machine[each.value.from].id
-  description                  = "To ${each.value.to}"
-  referenced_security_group_id = aws_security_group.machine[each.value.to].id
-  ip_protocol                  = each.value.protocol
-  from_port                    = each.value.port
-  to_port                      = each.value.port
+  security_group_id = aws_security_group.machine[each.value.from].id
+  description       = "To ${each.value.to}"
+  cidr_ipv4         = "${aws_instance.machine[each.value.to].private_ip}/32"
+  ip_protocol       = each.value.protocol
+  from_port         = each.value.port
+  to_port           = each.value.port
 }
 
 resource "aws_vpc_security_group_ingress_rule" "allowed" {

@@ -16,6 +16,10 @@ override_resource {
 }
 
 override_resource {
+  target = aws_instance.machine
+  values = { private_ip = "10.20.3.9" }
+}
+override_resource {
   target = aws_vpc.lab
   values = { id = "vpc-lab" }
 }
@@ -266,12 +270,9 @@ run "allow_opens_only_what_it_names" {
         "ai/company/tcp/80"   = "tcp 80-80"
         "company/ai/udp/5353" = "udp 5353-5353"
       }
-      && alltrue([
-        for rule in rules :
-        rule.security_group_id == "sg-own" && rule.referenced_security_group_id == "sg-own"
-      ])
+      && alltrue([for rule in rules : rule.security_group_id == "sg-own"])
     ])
-    error_message = "The rules must be exactly the ones asked for, between the machines' own groups."
+    error_message = "The rules must be exactly the ones asked for, in the machines' own groups."
   }
 
   # The IDs above cannot show which machine is at which end. The code can: the
@@ -279,12 +280,12 @@ run "allow_opens_only_what_it_names" {
   assert {
     condition = tolist([
       for match in regexall(
-        "(?m)^  (security_group_id|referenced_security_group_id) += aws_security_group\\.machine\\[(.+)\\]\\.id$",
+        "(?m)^  (security_group_id|referenced_security_group_id|cidr_ipv4) += \"?(?:\\$\\{)?aws_(?:security_group|instance)\\.machine\\[(.+)\\]\\.(?:id|private_ip\\}/32\")$",
         file("${path.module}/network.tf"),
       ) : join(" ", match)
       ]) == tolist([
       "security_group_id each.value.from", # outbound rule
-      "referenced_security_group_id each.value.to",
+      "cidr_ipv4 each.value.to",
       "security_group_id each.value.to", # inbound rule
       "referenced_security_group_id each.value.from",
     ])
@@ -298,13 +299,14 @@ run "allow_opens_only_what_it_names" {
     error_message = "A machine must be in its own group, not in another machine's."
   }
 
-  # A rule with an address could point outside the lab
+  # Anything wider than one machine could lead outside the lab
   assert {
     condition = alltrue([
       for rule in aws_vpc_security_group_egress_rule.allowed :
-      rule.cidr_ipv4 == null && rule.cidr_ipv6 == null && rule.prefix_list_id == null
+      rule.cidr_ipv4 == "10.20.3.9/32" && rule.cidr_ipv6 == null && rule.prefix_list_id == null
+      && rule.referenced_security_group_id == null
     ])
-    error_message = "Outbound rules may only name our own groups, never an address."
+    error_message = "Outbound rules may only name the one address of a machine."
   }
 }
 
@@ -487,6 +489,7 @@ run "internet_route" {
       ])) == tolist([
       "cidr_block = \"10.20.$${var.slot}.0/24\"",
       "cidr_block = aws_vpc.lab.cidr_block",
+      "cidr_ipv4         = \"$${aws_instance.machine[each.value.to].private_ip}/32\"", # one machine
       "cidr_ipv4         = local.listener",
       "destination_cidr_block    = aws_vpc.lab.cidr_block",
       "destination_cidr_block    = local.hub.cidr",
