@@ -16,7 +16,7 @@ inputs:
     description: Bucket of the OpenTofu state
     required: true
   data-bucket:
-    description: Bucket of the lock and the baseline
+    description: Bucket of the slots and the baseline
     required: true
 
 runs:

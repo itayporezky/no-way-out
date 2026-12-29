@@ -29,8 +29,8 @@ const usage = `usage:
                                        internet-route or port-8443. -parallel is the most labs
                                        at once
   range check-listener                 see if the listener outside hears this computer
-  range delete [LAB_ID]                delete a lab now, without LAB_ID the active one
-  range status                         the active lab, its time left, and what exists
+  range delete [LAB_ID]                delete a lab now. LAB_ID is needed if there are several
+  range status                         all labs, their time left, and what exists
   range audit [-save-baseline]         list what nobody expects in the account
   range nuke [yes]                     list everything of ours, or delete it with 'yes'
   range results [-check] [REPORT...]   save what may be public of these report.json and
