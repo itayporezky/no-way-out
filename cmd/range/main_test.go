@@ -4,8 +4,10 @@ import (
 	"errors"
 	"flag"
 	"io"
+	"os"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -70,4 +72,28 @@ func TestLabID(t *testing.T) {
 	if len(longest) > 40 || !labIDPattern.MatchString(longest) {
 		t.Errorf("%q is not a lab ID", longest)
 	}
+}
+
+// A failed login breaks the pipe to ssh, and that happens while every new machine starts.
+func TestBrokenPipeIsNotCtrlC(t *testing.T) {
+	ctx, stop := catchCtrlC(t.Context())
+	defer stop()
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = reader.Close()
+	if _, err := writer.WriteString("x"); !errors.Is(err, syscall.EPIPE) {
+		t.Fatalf("got %v, want a broken pipe", err)
+	}
+	select {
+	case <-ctx.Done():
+		t.Error("a broken pipe stops all labs")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	<-ctx.Done()
 }

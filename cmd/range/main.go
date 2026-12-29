@@ -179,10 +179,15 @@ func run(ctx context.Context, args []string) error {
 	return badInput("unknown command %q\n\n%s", name, usage)
 }
 
-// catchCtrlC is for the commands that clean up after Ctrl-C. PIPE is here for '| tee
-// log': Ctrl-C ends tee too, and our next message must not end us before the clean-up.
+// catchCtrlC is for the commands that clean up after Ctrl-C.
+//
+// A broken pipe must not end us, and must not count as Ctrl-C either. With '| tee log',
+// Ctrl-C ends tee too, and our next message would then end us before the clean-up. And ssh
+// breaks a pipe to us whenever a login fails, as the first ones to a new machine do. So
+// somebody has to ask for that signal, but nobody reads it: https://pkg.go.dev/os/signal
 func catchCtrlC(ctx context.Context) (context.Context, context.CancelFunc) {
-	return signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGPIPE)
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
+	return signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 }
 
 // parse returns the words that are not flags. Package flag stops at the first of
