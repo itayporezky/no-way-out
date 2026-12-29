@@ -112,13 +112,30 @@ run "without_a_repository" {
     error_message = "The only machine attribute the operator may change is terminate on shutdown."
   }
 
+  # All labs share one tunnel endpoint. terraform/hub and terraform/listener each give the
+  # right to use their own one, by its ID.
   assert {
-    condition = [
+    condition = alltrue([
       for s in jsondecode(aws_iam_role_policy.operator.policy).Statement :
-      s.Condition.NumericEquals["ec2-instance-connect:remotePort"]
-      if strcontains(jsonencode(s.Action), "ec2-instance-connect:")
-    ] == ["22"]
-    error_message = "Tunnels must reach port 22 only."
+      !can(regex("InstanceConnect|instance-connect|CreateNetworkInterface", jsonencode(s.Action))) if s.Effect == "Allow"
+    ])
+    error_message = "The operator must not make, delete or open a tunnel endpoint with the rights of this layer."
+  }
+
+  # Here a link could only be allowed to any network of ours, not just to the hub
+  assert {
+    condition = alltrue([
+      for s in jsondecode(aws_iam_role_policy.operator.policy).Statement :
+      !strcontains(jsonencode(s.Action), "Peering") if s.Effect == "Allow"
+    ])
+    error_message = "The right to link networks belongs in terraform/hub, which can name the hub."
+  }
+  assert {
+    condition = anytrue([
+      for s in jsondecode(aws_iam_role_policy.operator.policy).Statement :
+      contains(s.Condition.StringEquals["ec2:CreateAction"], "CreateVpcPeeringConnection") if s.Sid == "TagOnlyWhileCreating"
+    ])
+    error_message = "The link to the hub is created with tags, and AWS refuses it without this."
   }
 
   assert {
@@ -205,10 +222,11 @@ run "without_a_repository" {
   }
 
   # IAM allows 10240 characters for all inline policies of a role together, and
-  # terraform/control (400) and terraform/listener (600) add theirs
+  # terraform/control (400) and terraform/listener (600) add theirs. That of terraform/hub is
+  # a managed policy, which does not count here.
   assert {
-    condition     = length(aws_iam_role_policy.operator.policy) <= 9240
-    error_message = "The operator policy is too long for IAM."
+    condition     = length(aws_iam_role_policy.operator.policy) <= 8140
+    error_message = "The operator policy is too long for IAM: ${length(aws_iam_role_policy.operator.policy)} characters."
   }
 }
 

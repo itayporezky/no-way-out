@@ -153,7 +153,7 @@ resource "aws_iam_role_policy" "read_no_secrets" {
   })
 }
 
-# --- range-admin: applies bootstrap, control and listener. Owner only.
+# --- range-admin: applies bootstrap, control, listener and hub. Owner only.
 
 resource "aws_iam_role" "admin" {
   name                 = "range-admin"
@@ -190,8 +190,8 @@ resource "aws_iam_openid_connect_provider" "github" {
   client_id_list = ["sts.amazonaws.com"]
 }
 
-# AWS uses this role to connect Instance Connect Endpoints to a network. AWS
-# normally creates it with the first endpoint, but the operator may not touch IAM.
+# AWS uses this role to connect Instance Connect Endpoints to a network, for the hub and
+# the listener. AWS also creates it with the first endpoint, but then it is in no state file.
 resource "aws_iam_service_linked_role" "instance_connect" {
   count = var.create_instance_connect_role ? 1 : 0
 

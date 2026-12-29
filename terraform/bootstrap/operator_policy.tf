@@ -29,7 +29,6 @@ locals {
     AuthorizeSecurityGroupIngress = ["security-group-rule"]
     CreateDhcpOptions             = ["dhcp-options"]
     CreateImage                   = ["image", "snapshot"]
-    CreateInstanceConnectEndpoint = ["instance-connect-endpoint"]
     CreateInternetGateway         = ["internet-gateway"]
     CreateRouteTable              = ["route-table"]
     CreateSecurityGroup           = ["security-group"]
@@ -132,8 +131,6 @@ locals {
       Sid    = "CreateInsideTaggedNetworks"
       Effect = "Allow"
       Action = [
-        "ec2:CreateInstanceConnectEndpoint",
-        "ec2:CreateNetworkInterface",
         "ec2:CreateRouteTable",
         "ec2:CreateSecurityGroup",
         "ec2:CreateSubnet",
@@ -149,25 +146,17 @@ locals {
     {
       # ec2:CreateAction exists only while another call is creating the resource.
       # A plain CreateTags call is refused, so the operator cannot tag the
-      # listener, or anything else that exists, to make it deletable.
+      # listener, or anything else that exists, to make it deletable. The right to link a
+      # network to the hub is in terraform/hub, and the tags of that link are here.
       Sid      = "TagOnlyWhileCreating"
       Effect   = "Allow"
       Action   = "ec2:CreateTags"
       Resource = "arn:aws:ec2:us-east-1:*:*/*"
       Condition = {
         StringEquals = merge(local.new_tags, {
-          "ec2:CreateAction" = concat(keys(local.creates), ["RunInstances"])
+          "ec2:CreateAction" = concat(keys(local.creates), ["CreateVpcPeeringConnection", "RunInstances"])
         })
       }
-    },
-    {
-      # An Instance Connect Endpoint makes its own network interface and puts an AWS
-      # tag on it, not ours. As above, this works only while it is being created.
-      Sid       = "TagTunnelInterfaceWhileCreating"
-      Effect    = "Allow"
-      Action    = "ec2:CreateTags"
-      Resource  = "${local.ec2}:network-interface/*"
-      Condition = { StringEquals = { "ec2:CreateAction" = "CreateNetworkInterface" } }
     },
 
     # --- Changing and deleting
@@ -186,7 +175,6 @@ locals {
         "ec2:CreateImage",
         "ec2:CreateRoute",
         "ec2:DeleteDhcpOptions",
-        "ec2:DeleteInstanceConnectEndpoint",
         "ec2:DeleteInternetGateway",
         "ec2:DeleteRoute",
         "ec2:DeleteRouteTable",
@@ -254,14 +242,6 @@ locals {
       Condition = { StringEquals = local.existing_tags }
     },
     {
-      # Creating an Instance Connect Endpoint needs this. An interface made on its own
-      # has none of our tags, so the operator could not delete it.
-      Sid      = "NetworkInterfaceForTunnelEndpoint"
-      Effect   = "Allow"
-      Action   = "ec2:CreateNetworkInterface"
-      Resource = "${local.ec2}:network-interface/*"
-    },
-    {
       # Before OpenTofu deletes our DHCP options it points our VPC back at the
       # AWS built-in set, called "default", which has no tags. The VPC must be ours.
       Sid      = "ReturnToDefaultDhcpOptions"
@@ -278,20 +258,9 @@ locals {
       Resource = "*"
     },
 
-    # --- Reaching machines
+    # --- Reaching machines. The two tunnels are in terraform/hub and terraform/listener,
+    # and so is the right to use them.
 
-    {
-      # AWS checks tags on the tunnel endpoint, not on the machine behind it. That
-      # is enough: a lab's endpoint can only reach machines in its own network.
-      Sid      = "TunnelToSshOnly"
-      Effect   = "Allow"
-      Action   = "ec2-instance-connect:OpenTunnel"
-      Resource = "${local.ec2}:instance-connect-endpoint/*"
-      Condition = {
-        StringEquals  = local.existing_tags
-        NumericEquals = { "ec2-instance-connect:remotePort" = "22" }
-      }
-    },
     {
       # Signs the short-lived SSH certificates. AWS's own key policy lets anyone who
       # may read the parameter decrypt it, so no KMS permission is needed.
