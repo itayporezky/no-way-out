@@ -27,6 +27,8 @@ type API interface {
 	ec2.DescribeDhcpOptionsAPIClient
 	ec2.DescribeImagesAPIClient
 	ec2.DescribeSnapshotsAPIClient
+	ec2.DescribeNetworkInsightsAccessScopesAPIClient
+	ec2.DescribeNetworkInsightsAccessScopeAnalysesAPIClient
 	DescribeAddresses(context.Context, *ec2.DescribeAddressesInput, ...func(*ec2.Options)) (*ec2.DescribeAddressesOutput, error)
 
 	TerminateInstances(context.Context, *ec2.TerminateInstancesInput, ...func(*ec2.Options)) (*ec2.TerminateInstancesOutput, error)
@@ -42,6 +44,8 @@ type API interface {
 	DeleteVpc(context.Context, *ec2.DeleteVpcInput, ...func(*ec2.Options)) (*ec2.DeleteVpcOutput, error)
 	DeleteVolume(context.Context, *ec2.DeleteVolumeInput, ...func(*ec2.Options)) (*ec2.DeleteVolumeOutput, error)
 	DeleteDhcpOptions(context.Context, *ec2.DeleteDhcpOptionsInput, ...func(*ec2.Options)) (*ec2.DeleteDhcpOptionsOutput, error)
+	DeleteNetworkInsightsAccessScopeAnalysis(context.Context, *ec2.DeleteNetworkInsightsAccessScopeAnalysisInput, ...func(*ec2.Options)) (*ec2.DeleteNetworkInsightsAccessScopeAnalysisOutput, error)
+	DeleteNetworkInsightsAccessScope(context.Context, *ec2.DeleteNetworkInsightsAccessScopeInput, ...func(*ec2.Options)) (*ec2.DeleteNetworkInsightsAccessScopeOutput, error)
 }
 
 // thing is a Resource with what we need to know to judge and delete it.
@@ -52,6 +56,7 @@ type thing struct {
 	ours      bool
 	busy      bool // in use or already on its way out, so do not delete it now
 	madeByAWS bool // a network interface that belongs to an AWS service
+	harmless  bool // costs nothing and connects nothing, so only our own ones matter
 }
 
 // find asks EC2 for everything in the region and keeps what 'want' picks.
@@ -81,7 +86,7 @@ func find(ctx context.Context, client API, want func(thing) bool) ([]thing, erro
 	// Networks come last. Then a network interface seen in a brand new network never
 	// looks like a stranger because its network was not on the list yet.
 	for _, list := range []func(context.Context, API, addFunc) error{
-		findMachines, findGateways, findNetworkParts, findStorage, findNetworks,
+		findMachines, findGateways, findNetworkParts, findStorage, findAnalyses, findNetworks,
 	} {
 		if err := list(ctx, client, add); err != nil {
 			return nil, err
@@ -274,6 +279,26 @@ func findStorage(ctx context.Context, client API, add addFunc) error {
 		func(page *ec2.DescribeSnapshotsOutput) {
 			for _, s := range page.Snapshots {
 				add("snapshot", s.SnapshotId, nil, s.Tags)
+			}
+		})
+}
+
+// What internal/analyzer leaves behind. Our role cannot make one without our tags, so one
+// without them is somebody else's, or a ready-made one of AWS.
+func findAnalyses(ctx context.Context, client API, add addFunc) error {
+	err := pages(ctx, ec2.NewDescribeNetworkInsightsAccessScopeAnalysesPaginator(client, &ec2.DescribeNetworkInsightsAccessScopeAnalysesInput{}),
+		func(page *ec2.DescribeNetworkInsightsAccessScopeAnalysesOutput) {
+			for _, a := range page.NetworkInsightsAccessScopeAnalyses {
+				add("network-insights-access-scope-analysis", a.NetworkInsightsAccessScopeAnalysisId, nil, a.Tags).harmless = true
+			}
+		})
+	if err != nil {
+		return err
+	}
+	return pages(ctx, ec2.NewDescribeNetworkInsightsAccessScopesPaginator(client, &ec2.DescribeNetworkInsightsAccessScopesInput{}),
+		func(page *ec2.DescribeNetworkInsightsAccessScopesOutput) {
+			for _, s := range page.NetworkInsightsAccessScopes {
+				add("network-insights-access-scope", s.NetworkInsightsAccessScopeId, nil, s.Tags).harmless = true
 			}
 		})
 }

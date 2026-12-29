@@ -43,6 +43,8 @@ func others() []*fakeaws.Thing {
 		&fakeaws.Thing{Type: "volume", ID: "vol-old"},
 		&fakeaws.Thing{Type: "dhcp-options", ID: "dopt-old"},
 		&fakeaws.Thing{Type: "snapshot", ID: "snap-old"},
+		// Must stay, but nobody has to hear of it, so it is not in TestLists
+		&fakeaws.Thing{Type: "network-insights-access-scope", ID: "nis-old"},
 		&fakeaws.Thing{Type: "volume", ID: "vol-shop", Tags: lookalike},
 		&fakeaws.Thing{Type: "vpc", ID: "vpc-shop", Tags: lookalike},
 		&fakeaws.Thing{Type: "subnet", ID: "subnet-shop", VPC: "vpc-shop"},
@@ -136,7 +138,7 @@ func TestLists(t *testing.T) {
 	// With the untagged network cards, without what AWS deletes with the network.
 	// Rules are not listed: they are part of their group.
 	want := sorted("dopt-lab-a", "eice-lab-a", "eni-eice-lab-a", "eni-i-lab-a", "eni-loose-lab-a", "i-lab-a",
-		"igw-lab-a", "rtb-lab-a", "sg1-lab-a", "sg2-lab-a", "subnet-lab-a", "vol-loose-lab-a", "vol-root-lab-a", "vpc-lab-a")
+		"igw-lab-a", "nis-lab-a", "nisa-lab-a", "rtb-lab-a", "sg1-lab-a", "sg2-lab-a", "subnet-lab-a", "vol-loose-lab-a", "vol-root-lab-a", "vpc-lab-a")
 	if got := ids(lab); !slices.Equal(got, want) {
 		t.Errorf("lab-a is\n%v\nwant\n%v", got, want)
 	}

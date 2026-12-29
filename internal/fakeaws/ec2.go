@@ -312,6 +312,28 @@ func (f *EC2) DescribeSnapshots(_ context.Context, in *ec2.DescribeSnapshotsInpu
 	return out, err
 }
 
+func (f *EC2) DescribeNetworkInsightsAccessScopes(_ context.Context, in *ec2.DescribeNetworkInsightsAccessScopesInput, _ ...opt) (*ec2.DescribeNetworkInsightsAccessScopesOutput, error) {
+	found, next, err := f.page("DescribeNetworkInsightsAccessScopes", "network-insights-access-scope", in.NextToken, nil)
+	out := &ec2.DescribeNetworkInsightsAccessScopesOutput{NextToken: next}
+	for _, t := range found {
+		out.NetworkInsightsAccessScopes = append(out.NetworkInsightsAccessScopes, types.NetworkInsightsAccessScope{
+			NetworkInsightsAccessScopeId: &t.ID, Tags: tags(t),
+		})
+	}
+	return out, err
+}
+
+func (f *EC2) DescribeNetworkInsightsAccessScopeAnalyses(_ context.Context, in *ec2.DescribeNetworkInsightsAccessScopeAnalysesInput, _ ...opt) (*ec2.DescribeNetworkInsightsAccessScopeAnalysesOutput, error) {
+	found, next, err := f.page("DescribeNetworkInsightsAccessScopeAnalyses", "network-insights-access-scope-analysis", in.NextToken, nil)
+	out := &ec2.DescribeNetworkInsightsAccessScopeAnalysesOutput{NextToken: next}
+	for _, t := range found {
+		out.NetworkInsightsAccessScopeAnalyses = append(out.NetworkInsightsAccessScopeAnalyses, types.NetworkInsightsAccessScopeAnalysis{
+			NetworkInsightsAccessScopeAnalysisId: &t.ID, Tags: tags(t),
+		})
+	}
+	return out, err
+}
+
 func (f *EC2) TerminateInstances(_ context.Context, in *ec2.TerminateInstancesInput, _ ...opt) (*ec2.TerminateInstancesOutput, error) {
 	for _, id := range in.InstanceIds {
 		if err := f.delete("TerminateInstances", id); err != nil {
@@ -400,6 +422,15 @@ func (f *EC2) DeleteDhcpOptions(_ context.Context, in *ec2.DeleteDhcpOptionsInpu
 	return &ec2.DeleteDhcpOptionsOutput{}, f.delete("DeleteDhcpOptions", *in.DhcpOptionsId)
 }
 
+func (f *EC2) DeleteNetworkInsightsAccessScopeAnalysis(_ context.Context, in *ec2.DeleteNetworkInsightsAccessScopeAnalysisInput, _ ...opt) (*ec2.DeleteNetworkInsightsAccessScopeAnalysisOutput, error) {
+	return &ec2.DeleteNetworkInsightsAccessScopeAnalysisOutput{},
+		f.delete("DeleteNetworkInsightsAccessScopeAnalysis", *in.NetworkInsightsAccessScopeAnalysisId)
+}
+
+func (f *EC2) DeleteNetworkInsightsAccessScope(_ context.Context, in *ec2.DeleteNetworkInsightsAccessScopeInput, _ ...opt) (*ec2.DeleteNetworkInsightsAccessScopeOutput, error) {
+	return &ec2.DeleteNetworkInsightsAccessScopeOutput{}, f.delete("DeleteNetworkInsightsAccessScope", *in.NetworkInsightsAccessScopeId)
+}
+
 // Lab returns one of everything a lab can have, wired together as in AWS. Every ID
 // ends with the lab ID.
 func Lab(labID string) []*Thing {
@@ -420,6 +451,8 @@ func Lab(labID string) []*Thing {
 		{Type: "volume", ID: id("vol-root"), GoesWith: id("i")},
 		{Type: "volume", ID: id("vol-loose")},
 		{Type: "network-interface", ID: id("eni-loose"), VPC: id("vpc")},
+		{Type: "network-insights-access-scope", ID: id("nis"), UsedBy: []string{id("nisa")}},
+		{Type: "network-insights-access-scope-analysis", ID: id("nisa")},
 	}
 	for _, t := range things {
 		t.Tags = map[string]string{"project": "no-way-out", "layer": "lab", "lab_id": labID}

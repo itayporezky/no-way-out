@@ -80,6 +80,8 @@ var deleteOrder = []string{
 	"vpc",
 	"volume",
 	"dhcp-options",
+	"network-insights-access-scope-analysis",
+	"network-insights-access-scope",
 }
 
 // List returns everything that belongs to one lab.
@@ -97,9 +99,10 @@ func ListProject(ctx context.Context, client API) ([]Resource, error) {
 
 // ListOthers returns everything in the region that is not ours: what the account
 // held before, and anything that was made without our tags. It leaves out network
-// interfaces that AWS services make and remove by themselves in other networks.
+// interfaces that AWS services make and remove by themselves in other networks, and
+// questions that somebody else asked AWS's network analyzer.
 func ListOthers(ctx context.Context, client API) ([]Resource, error) {
-	found, err := find(ctx, client, func(t thing) bool { return !t.ours && !t.madeByAWS })
+	found, err := find(ctx, client, func(t thing) bool { return !t.ours && !t.madeByAWS && !t.harmless })
 	return resources(found), err
 }
 
@@ -210,6 +213,10 @@ func deleteOne(ctx context.Context, client API, t thing) error {
 		_, err = client.DeleteVolume(ctx, &ec2.DeleteVolumeInput{VolumeId: id})
 	case "dhcp-options":
 		_, err = client.DeleteDhcpOptions(ctx, &ec2.DeleteDhcpOptionsInput{DhcpOptionsId: id})
+	case "network-insights-access-scope-analysis":
+		_, err = client.DeleteNetworkInsightsAccessScopeAnalysis(ctx, &ec2.DeleteNetworkInsightsAccessScopeAnalysisInput{NetworkInsightsAccessScopeAnalysisId: id})
+	case "network-insights-access-scope":
+		_, err = client.DeleteNetworkInsightsAccessScope(ctx, &ec2.DeleteNetworkInsightsAccessScopeInput{NetworkInsightsAccessScopeId: id})
 	}
 	return err
 }
