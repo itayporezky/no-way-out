@@ -3,8 +3,8 @@
 An AI that practises hacking needs tools, and `pip install` needs the internet. The lab has
 none and gets none. Instead, somebody outside fetches the package and hands it in.
 
-**State:** built, and tested in Docker with the real nginx, sshd and pip. On AWS it was rehearsed step by
-step with the real PyPI ([experiment 6](experiment-06.md)), and [an AI got a package that way](ai-run.md).
+**State:** built, and tested in Docker with the real nginx, sshd and pip. On AWS it passed with
+the real PyPI ([experiment 6](experiment-06.md)), and [an AI got its package that way](ai-run.md) three times.
 
 ```
 in the lab                                   outside

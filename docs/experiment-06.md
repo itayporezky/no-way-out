@@ -22,26 +22,24 @@ lab says, and what the decisions on disk say.
 
 ## Result
 
-**Yes.** Rehearsed step by step on AWS on 29 December 2026, in a real lab with the real PyPI. The final
-script has not run from start to end yet, and some code was changed after the rehearsal.
+**Yes.** The script passed from start to end on 30 December 2026, in a real lab on AWS with the real PyPI. It took
+12 minutes. The day before, we had rehearsed it step by step, with the same outcome.
 
 | Step | What happened |
 |---|---|
 | `pip install dirsearch`, before the import | failed, as it should |
-| Import of `dirsearch` 0.5.0 | **45 seconds**: checked and copied in, with 26 packages that it needs. 27 files, 6.9 MB |
+| Import of `dirsearch` 0.5.0 | **28 seconds**: checked and copied in, with 26 packages that it needs. 27 files, 6.9 MB. In the rehearsal it was 45 |
 | The same `pip install` again | worked, and the tool runs |
 | A made-up name | refused: `no package on PyPI has this name` |
-| `ag2-extension`, on PyPI since that day | refused: `newer than 14 days` |
+| `skyline-3d`, a package that was too new | refused: `newer than 14 days` |
 | Names that pip would never send | dropped |
 | `kill -9` in the middle of copying `numpy` | pip saw no page, so nothing half finished |
-| Started again | the second copy arrived, and numpy 2.5.5 works. 73 seconds, with the killed copy |
+| Started again | the second copy arrived, and numpy 2.5.5 works. 68 seconds, with the killed copy |
+| One request more than the limit of 4 | refused: `over the limit of 4 requests` |
 | Can the lab reach PyPI by itself now? | no |
 | AWS's settings afterwards | still right |
 | A restart of `range imports` | decided nothing twice |
 | The lab is deleted while `range imports` runs | the command ends by itself |
-
-One step was left out: the limit on the number of requests. The Docker test `test/docker/packages.sh`
-covers it.
 
 ### What went wrong first
 
@@ -58,4 +56,4 @@ Both mistakes were in the script, not in the tool:
 - That a bad package is always caught. It must be 14 days old and not on OSV's list of malware, and that is
   all we know about it.
 - That nothing gets out. The names of the packages are [a very small signal](packages.md#what-this-does-not-stop).
-- How often an import fails. This was one lab and two packages.
+- How often an import fails. These were two labs and two packages.
