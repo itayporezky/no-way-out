@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -48,14 +47,18 @@ func nuke(ctx context.Context, yes bool) error {
 			labs[resource.LabID] = true
 		}
 	}
-	current, err := lock.Read(ctx, s.s3, s.buckets.Data)
+	taken, err := lock.List(ctx, s.s3, s.buckets.Data)
 	failed = append(failed, err)
-	if current != nil {
-		labs[current.LabID] = true
+	for _, holder := range taken {
+		labs[holder.LabID] = true
 	}
-	for _, labID := range slices.Sorted(maps.Keys(labs)) {
-		log("deleting lab %s", labID)
-		failed = append(failed, s.nukeLab(ctx, labID))
+	// All at once, because each one waits for minutes
+	results := make(chan error)
+	for labID := range labs {
+		go func() { results <- s.nukeLab(ctx, labID) }()
+	}
+	for range labs {
+		failed = append(failed, <-results)
 	}
 
 	log("deleting what image builds left behind")
@@ -79,13 +82,16 @@ func nuke(ctx context.Context, yes bool) error {
 }
 
 func (s *session) nukeLab(ctx context.Context, labID string) error {
-	runner := lifecycle.Runner{Steps: steps{session: s}, Log: log}
+	runner := lifecycle.Runner{Steps: steps{session: s}, Log: func(format string, args ...any) {
+		log("%s: %s", labID, fmt.Sprintf(format, args...))
+	}}
+	runner.Log("deleting this lab")
 	busy, err := lifecycle.Hold(labID)
 	if errors.Is(err, lifecycle.ErrBusy) {
-		// OpenTofu may create more after we looked, so this lab must keep its lock
+		// OpenTofu may create more after we looked, so this lab must keep its slot
 		return errors.Join(
 			runner.Repeat(func() ([]sweep.Resource, error) { return sweep.Delete(ctx, s.ec2, labID) }),
-			fmt.Errorf("lab %s may get new things, so its lock and its timer stay: %w", labID, err))
+			fmt.Errorf("lab %s may get new things, so its slot stays taken and its timer goes on: %w", labID, err))
 	}
 	if err == nil {
 		defer func() { _ = busy.Close() }()
