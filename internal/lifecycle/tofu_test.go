@@ -1,0 +1,126 @@
+package lifecycle
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// fakeRepo has a scripts/tool.sh that runs this shell code instead of OpenTofu. The
+// 'timeout' command around it is the real one.
+func fakeRepo(t *testing.T, script string) string {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "scripts"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "scripts/tool.sh"), []byte("#!/bin/bash\n"+script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+func open(t *testing.T, root string) *Tofu {
+	t.Helper()
+	tofu, err := OpenTofu(root, "bucket", "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tofu
+}
+
+func waitFor(t *testing.T, what string, done func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); !done(); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("still waiting for %s", what)
+		}
+	}
+}
+
+func TestTofuGetsOneInterruptAtTheLimit(t *testing.T) {
+	root := fakeRepo(t, `
+		trap 'echo interrupted' INT
+		echo "started $*"
+		while [ "$SECONDS" -lt 3 ]; do sleep 0.1; done
+		echo "saved the state"`)
+	tofu := open(t, root)
+	err := tofu.Apply(time.Second)
+	if err == nil {
+		t.Fatal("running out of time must be an error")
+	}
+	if tofu.Built() {
+		t.Error("the lab counts as built")
+	}
+	data, _ := os.ReadFile(filepath.Join(tofu.Dir, "tofu.log"))
+	log := string(data)
+	if strings.Count(log, "interrupted") != 1 || !strings.Contains(log, "saved the state") {
+		t.Errorf("want one interrupt and time to save, got:\n%s", log)
+	}
+	if !strings.Contains(err.Error(), "saved the state") {
+		t.Errorf("the error does not show the end of the log: %v", err)
+	}
+}
+
+func TestTofuWithoutTimeDoesNotStart(t *testing.T) {
+	tofu := open(t, fakeRepo(t, `echo started`))
+	if err := tofu.Apply(0); err == nil {
+		t.Error("no error: 'timeout 0' would run without a limit")
+	}
+}
+
+func TestOnlyOneAtATime(t *testing.T) {
+	root := fakeRepo(t, `true`)
+	first := open(t, root)
+	if err := first.Apply(time.Minute); err != nil || !first.Built() {
+		t.Errorf("apply: %v, built: %v", err, first.Built())
+	}
+	if _, err := OpenTofu(root, "bucket", "a"); !errors.Is(err, ErrBusy) {
+		t.Errorf("error is %v, want busy", err)
+	}
+}
+
+// After kill -9 of range, OpenTofu works on, still has its time limit, and still
+// keeps 'range delete' away.
+func TestTofuOutlivesUs(t *testing.T) {
+	if root := os.Getenv("TEST_AS_RANGE"); root != "" {
+		_ = open(t, root).Apply(3 * time.Second)
+		return
+	}
+	root := fakeRepo(t, `
+		touch started
+		trap 'touch stopped; exit 1' INT
+		while true; do sleep 0.1; done`)
+	rangeProgram := exec.Command(os.Args[0], "-test.run=^TestTofuOutlivesUs$")
+	rangeProgram.Env = append(os.Environ(), "TEST_AS_RANGE="+root)
+	if err := rangeProgram.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exists := func(name string) func() bool {
+		return func() bool {
+			_, err := os.Stat(filepath.Join(root, name))
+			return err == nil
+		}
+	}
+	waitFor(t, "OpenTofu to start", exists("started"))
+	if err := rangeProgram.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = rangeProgram.Wait()
+
+	if exists("stopped")() {
+		t.Error("OpenTofu stopped together with us")
+	}
+	if _, err := OpenTofu(root, "bucket", "a"); !errors.Is(err, ErrBusy) {
+		t.Errorf("error is %v, want busy", err)
+	}
+	waitFor(t, "the time limit", exists("stopped"))
+	waitFor(t, "the lab to be free", func() bool {
+		_, err := OpenTofu(root, "bucket", "a")
+		return err == nil
+	})
+}
