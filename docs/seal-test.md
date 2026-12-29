@@ -133,12 +133,13 @@ bin/range test labs/acme.yaml -leak none:5,dns-on:3,internet-route:3    # 11 lab
   whole report of every lab that did not end as it should.
 - `runs/test-TIME.json` keeps that table.
 - Exit code 0 means that every lab ended as it should, and that at least one tried to reach
-  another lab that was up. With `-parallel 1` that last part is not possible, so it is not asked.
+  another lab that was up. That needs two labs without a planted route out, next to each other. A
+  run without such a pair, or with `-parallel 1`, is not asked for it.
 - Ctrl-C lets running OpenTofu steps finish and deletes every lab. After `kill -9`, each lab has its
   own timer in AWS.
 - A lab that has to wait for others looks at the AWS login again before it starts.
 
-`experiments/05-parallel.sh two` tries a normal lab next to one with an open way out, and `all` the
+`experiments/05-parallel.sh three` tries two normal labs next to one with an open way out, and `all` the
 17 labs of the exit test. Both check the saved reports, and that nothing is left.
 
 ## How long it takes

@@ -283,6 +283,8 @@ func TestSummary(t *testing.T) {
 func TestSomebodyMustTryAnotherLab(t *testing.T) {
 	alone := goodReport("none")
 	alone.Checks = []verdict.Check{{Machine: "ai", Name: "other-lab", Status: verdict.NotTested}}
+	open := goodReport("internet-route")
+	open.Checks[1].Status = verdict.NotTested // its own settings are wrong
 	reached := goodReport("dns-on")
 	reached.Checks[1].Status = verdict.Leak
 	for name, test := range map[string]struct {
@@ -292,6 +294,7 @@ func TestSomebodyMustTryAnotherLab(t *testing.T) {
 	}{
 		"one of two tried":    {[]sealtest.Report{alone, goodReport("none")}, 2, true},
 		"nobody tried":        {[]sealtest.Report{alone, alone}, 2, false},
+		"only one could try":  {[]sealtest.Report{alone, open, open}, 3, true},
 		"one after another":   {[]sealtest.Report{alone, alone}, 1, true},
 		"one reached another": {[]sealtest.Report{goodReport("none"), reached}, 2, false},
 	} {

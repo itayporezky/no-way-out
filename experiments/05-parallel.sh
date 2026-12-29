@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Do labs that run at the same time stay apart, and how much time does that save?
 #
-#   experiments/05-parallel.sh two    # a normal lab next to one with an open way out
+#   experiments/05-parallel.sh three  # two normal labs next to one with an open way out
 #   experiments/05-parallel.sh all    # 5 normal labs and 3 of each leak: 17
 #
-# Run 'two' first. Its leak is internet-route, the worst neighbour: it sends the listener
-# the most, and that must not spoil the result of the normal lab.
+# Run 'three' first. Its leak is internet-route, the worst neighbour: it sends the listener
+# the most, and that must not spoil the results of the normal labs. There are two of those,
+# because only a lab without a way out can show that it does not reach another one, and the
+# first lab that is ready finds nobody to try.
 #
 # 'range test' decides if each lab ended as it should. This script does not take its word
 # for it: it reads the saved reports, and asks AWS if anything is left.
@@ -15,10 +17,10 @@ cd "$(dirname "$0")/.."
 
 # Minutes that the login must last: 32 to start a lab, and in 'all' the later rounds
 case ${1:-} in
-two) labs=none,internet-route normal=1 leaky=1 minutes=35 ;;
+three) labs=none:2,internet-route normal=2 leaky=1 minutes=35 ;;
 all) labs=none:5,dns-on:3,metadata-on:3,internet-route:3,port-8443:3 normal=5 leaky=12 minutes=50 ;;
 *)
-    echo "usage: $0 two | all" >&2
+    echo "usage: $0 three | all" >&2
     exit 2
     ;;
 esac

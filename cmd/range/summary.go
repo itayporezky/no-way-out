@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -123,19 +124,23 @@ func (s summary) save(repo string) error {
 }
 
 // problem fails the run if one lab did not end as it should, or if none of them could try
-// to reach another one.
+// to reach another one. That takes two labs without a planted route out: silence counts only
+// if the lab's own settings are right, and one of the two is always the first to be tested.
 func (s summary) problem() error {
-	bad, tried := 0, false
+	bad, closed, tried := 0, 0, false
 	for _, o := range s.Labs {
 		if o.problem != nil {
 			bad++
+		}
+		if !slices.Contains(leaks[o.leak].settings, verdict.NoRouteOut) {
+			closed++
 		}
 		tried = tried || o.report != nil && otherLab(*o.report) == verdict.NoPathFound
 	}
 	switch {
 	case bad > 0:
 		return fmt.Errorf("%d of %d labs did not end as they should", bad, len(s.Labs))
-	case s.Parallel > 1 && !tried:
+	case s.Parallel > 1 && closed > 1 && !tried:
 		return errors.New("no lab could try to reach another one that was up, so nobody knows if it can")
 	}
 	return nil

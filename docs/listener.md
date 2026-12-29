@@ -84,7 +84,7 @@ packets a second. Three such labs at once would make 12,000, so the `t2.micro` s
 whole core only for a limited time, and AWS's table of connections is not in Docker. One such
 scan needs up to 65,535 entries. If the table is too small, tokens go missing and normal labs end as
 inconclusive. Then test `internet-route` on its own with `-parallel 1`, or use a larger machine.
-`experiments/05-parallel.sh two` tries exactly this pair first.
+`experiments/05-parallel.sh three` tries exactly this first: two normal labs next to that leak.
 
 ## Cost
 
