@@ -140,6 +140,15 @@ locals {
         })
       }
     },
+    {
+      # An Instance Connect Endpoint makes its own network interface and puts an AWS
+      # tag on it, not ours. As above, this works only while it is being created.
+      Sid       = "TagTunnelInterfaceWhileCreating"
+      Effect    = "Allow"
+      Action    = "ec2:CreateTags"
+      Resource  = "${local.ec2}:network-interface/*"
+      Condition = { StringEquals = { "ec2:CreateAction" = "CreateNetworkInterface" } }
+    },
 
     # --- Changing and deleting
 
@@ -225,10 +234,8 @@ locals {
       Condition = { StringEquals = local.existing_tags }
     },
     {
-      # Here only because AWS lists it as needed to create an Instance Connect
-      # Endpoint. An interface made on its own has no tags, so the operator could
-      # not delete it. Phase 1: try the endpoint without this, and remove it if it
-      # works, here and in CreateInsideTaggedNetworks.
+      # Creating an Instance Connect Endpoint needs this. An interface made on its own
+      # has none of our tags, so the operator could not delete it.
       Sid      = "NetworkInterfaceForTunnelEndpoint"
       Effect   = "Allow"
       Action   = "ec2:CreateNetworkInterface"
