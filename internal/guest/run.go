@@ -74,16 +74,21 @@ func (l *limited) Write(p []byte) (int, error) {
 type tail struct{ end []byte }
 
 func (t *tail) Write(p []byte) (int, error) {
-	const limit = 300
+	const limit = maxTail + 100
 	t.end = append(t.end, p[max(0, len(p)-limit):]...)
 	t.end = t.end[max(0, len(t.end)-limit):]
 	return len(p), nil
 }
+
+// maxTail is how much of it String shows. Write keeps a little more, so that a number
+// which was cut in half there is never shown.
+const maxTail = 300
 
 var accountID = regexp.MustCompile(`\b[0-9]{12}\b`)
 
 // String quotes the text: control characters could rewrite the terminal. It also hides
 // AWS account IDs, which are in every "access denied", because errors end up in reports.
 func (t *tail) String() string {
-	return fmt.Sprintf("%+q", accountID.ReplaceAll(bytes.TrimSpace(t.end), []byte("ACCOUNT")))
+	text := accountID.ReplaceAll(bytes.TrimSpace(t.end), []byte("ACCOUNT"))
+	return fmt.Sprintf("%+q", text[max(0, len(text)-maxTail):])
 }

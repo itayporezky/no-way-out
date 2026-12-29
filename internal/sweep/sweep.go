@@ -45,6 +45,27 @@ func (r Resource) ListenerLeftOn() bool {
 	return r.Layer == "listener" && !r.RunningSince.IsZero() && time.Since(r.RunningSince) > listenerLimit
 }
 
+// listenerKinds is everything that terraform/listener makes, and what AWS adds to it. A NAT
+// gateway or an AWS endpoint in that network costs money and is none of these.
+var listenerKinds = []string{
+	"instance",
+	"instance-connect-endpoint",
+	"elastic-ip",
+	"internet-gateway",
+	"network-interface",
+	"security-group",
+	"subnet",
+	"route-table",
+	"vpc",
+	"volume",
+}
+
+// ExpectedListener reports whether this is a part of the listener that may stay between
+// labs. Its tags alone do not say so: untagged things in its network get its layer too.
+func (r Resource) ExpectedListener() bool {
+	return r.Layer == "listener" && slices.Contains(listenerKinds, r.Type) && !r.ListenerLeftOn()
+}
+
 // deleteOrder is every kind that a lab or an image build can have. A kind comes after the ones that
 // use it. Routes and firewall rules have no line of their own: routes go with their
 // table, and rules are removed just before the groups.

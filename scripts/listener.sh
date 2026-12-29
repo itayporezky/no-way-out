@@ -51,12 +51,24 @@ wait_for_answer() {
     die "no answer on port 80, or none to the export login. If it was never installed, run 'just listener-deploy'"
 }
 
+# Until the installation is complete, strangers can reach a plain sshd that accepts the
+# certificates of lab machines. So a failed one must not leave the machine running.
+stop_after_failure() {
+    local status=$?
+    set +e
+    log "the installation failed, so stopping the machine. Run 'just listener-deploy' again"
+    aws ec2 stop-instances --instance-ids "$instance" >/dev/null ||
+        log "that failed too, and strangers can reach it. Do it by hand: just listener-off"
+    exit "$status"
+}
+
 deploy() {
     mkdir -p bin
     # Static, because the machine has no way to install anything the program would need
     CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o bin/listener ./cmd/listener
 
     log "starting the machine"
+    trap stop_after_failure EXIT
     start_machine
 
     # A new machine still accepts what its image accepts: the name "range". setup.sh
@@ -81,6 +93,7 @@ deploy() {
     local refusal
     if refusal=$(login range range true 2>&1); then die "a lab machine's certificate opens the listener"; fi
     grep -q 'Permission denied' <<<"$refusal" || die "cannot tell whether a lab certificate is refused: $refusal"
+    trap - EXIT
     log "installed. It answers at $public_ip for $zone, and refuses certificates of lab machines"
 }
 

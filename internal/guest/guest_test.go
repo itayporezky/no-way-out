@@ -199,3 +199,14 @@ func TestRunRefusesOddNames(t *testing.T) {
 		}
 	}
 }
+
+// An account ID must not show up because only its first digits were cut away.
+func TestTailHidesAccountIDs(t *testing.T) {
+	for padding := range 450 {
+		messages := &tail{}
+		_, _ = messages.Write([]byte("arn:aws:sts::123456789012:assumed-role" + strings.Repeat("x", padding)))
+		if got := messages.String(); strings.Contains(got, "9012") || len(got) > maxTail+2 {
+			t.Fatalf("with %d more characters: %s", padding, got)
+		}
+	}
+}

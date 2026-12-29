@@ -99,6 +99,9 @@ func run(ctx context.Context, args []string) error {
 		if _, err := parse(flags, args, 0); err != nil {
 			return err
 		}
+		// It deletes its SSH logins at the end, also after Ctrl-C
+		ctx, stop := catchCtrlC(ctx)
+		defer stop()
 		return checkListener(ctx)
 
 	case "delete":

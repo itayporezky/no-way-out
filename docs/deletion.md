@@ -85,6 +85,7 @@ It sends an email, and deletes nothing, if it finds:
 - the listener's machine, if it has been running for more than 12 hours. It switches
   itself off after 8, so this means that something went wrong. The email comes every
   hour until the machine is off. The rest of [the listener](listener.md) is expected.
+- anything else in the listener's layer or network, such as a NAT gateway
 - something with our project tag in any other layer, or in none
 - something in EC2 in us-east-1 that has no project tag and is not in the baseline
 - no baseline, or no answer from AWS

@@ -148,6 +148,10 @@ func TestAudit(t *testing.T) {
 			things: listener(13*time.Hour, false),
 			want:   []string{"instance i-listener is the listener, running since"},
 		},
+		"a NAT gateway in the listener's network": {
+			things: append(listener(time.Hour, true), &fakeaws.Thing{Type: "natgateway", ID: "nat-1", VPC: "vpc-listener"}),
+			want:   []string{"natgateway nat-1 is in the listener's layer or network"},
+		},
 		"a killed image build": {
 			things: []*fakeaws.Thing{tagged("instance", "i-builder", "image"), tagged("vpc", "vpc-builder", "image")},
 			want:   []string{"instance i-builder belongs to an image build", "vpc vpc-builder belongs to an image build"},

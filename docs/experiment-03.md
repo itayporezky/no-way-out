@@ -42,8 +42,8 @@ aws sts get-caller-identity --profile range-operator-mfa
 
 In money, a case costs a few cents.
 
-Stopping a case with Ctrl-C is safe: `range` deletes its lab, and the script starts the
-listener again. If the script itself is killed during `listener-off`, start the listener by
+Stopping a case with Ctrl-C is safe: `range` deletes its lab, and the script deletes one that
+`range create` kept and starts the listener again. If the script itself is killed during `listener-off`, start the listener by
 hand.
 
 ## How to read the result

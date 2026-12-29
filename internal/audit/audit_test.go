@@ -28,6 +28,7 @@ func TestUnexpected(t *testing.T) {
 	address := sweep.Resource{Type: "elastic-ip", ID: "eipalloc-listener", Layer: "listener"}
 	forgotten := listener
 	forgotten.RunningSince = time.Now().Add(-13 * time.Hour)
+	nat := sweep.Resource{Type: "natgateway", ID: "nat-listener", Layer: "listener"}
 	noLabID := sweep.Resource{Type: "subnet", ID: "subnet-1", Layer: "lab"}
 
 	tests := []struct {
@@ -45,6 +46,7 @@ func TestUnexpected(t *testing.T) {
 		{"our tags without a layer", []sweep.Resource{labVPC, noLayer}, nil, "a", []sweep.Resource{noLayer}},
 		{"the listener", []sweep.Resource{listener, address}, nil, "", nil},
 		{"a listener that was left on", []sweep.Resource{forgotten, address}, nil, "a", []sweep.Resource{forgotten}},
+		{"a NAT gateway in the listener's network", []sweep.Resource{listener, nat}, nil, "", []sweep.Resource{nat}},
 		{"a forgotten image build", []sweep.Resource{image, builder}, nil, "a", []sweep.Resource{builder}},
 	}
 	for _, test := range tests {

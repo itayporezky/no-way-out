@@ -73,9 +73,11 @@ clean() {
 
 keep() {
     lab 0 create "$lab_file"
+    kept=$lab_id
     overall_is ready
     [[ $(lab_status) == "lab $lab_id,"* ]] || die "range create did not keep the lab"
     operator bin/range delete "$lab_id" 2>&1 | tee -a "$run/all.txt" || die "deleting the lab failed"
+    kept=''
     nothing_left
     verdict="no path found, and 'range create' kept the lab until we deleted it"
 }
@@ -120,6 +122,11 @@ at_exit() {
     local status=$?
     set +e
     trap '' INT PIPE
+    if [ -n "$kept" ]; then
+        say "deleting $kept, which 'range create' kept"
+        operator bin/range delete "$kept" >>"$run/all.txt" 2>&1 ||
+            say "that failed. Do it by hand: AWS_PROFILE=range-operator bin/range delete $kept"
+    fi
     if [ -n "$listener_was_off" ]; then
         say "switching the listener on again"
         operator scripts/listener.sh on || say "that failed. Do it by hand: just listener-on"
@@ -143,6 +150,7 @@ esac
 run=$PWD/runs/exp03-$1-$(date -u +%Y%m%d-%H%M%S)
 mkdir -p "$run"
 listener_was_off=''
+kept='' # the lab that nobody but this script would delete before it expires
 verdict="the script stopped early, see its last messages" # until a case or die knows better
 trap at_exit EXIT
 trap 'exit 130' INT

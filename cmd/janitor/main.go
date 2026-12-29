@@ -169,7 +169,9 @@ func (j janitor) look(ctx context.Context) ([]string, error) {
 		case r.ListenerLeftOn():
 			findings = append(findings, fmt.Sprintf("%s is the listener, running since %s. Switch it off: just listener-off",
 				r, r.RunningSince.Format(time.RFC3339)))
-		case r.Layer == "listener": // stays between labs
+		case r.ExpectedListener(): // stays between labs
+		case r.Layer == "listener":
+			findings = append(findings, fmt.Sprintf("%s is in the listener's layer or network, but the listener has no such thing.", r))
 		default:
 			findings = append(findings, fmt.Sprintf("%s has our project tag, but its layer is %q.", r, r.Layer))
 		}

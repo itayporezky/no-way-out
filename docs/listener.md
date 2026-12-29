@@ -109,7 +109,8 @@ AWS_PROFILE=range-operator just listener-deploy
 This builds one static file of about 3 MB, sends it through the tunnel together with
 `terraform/listener/setup.sh`, and runs that. At the end it checks three things: the
 listener answers over the internet, the export login works, and a lab machine's certificate
-is refused.
+is refused. If anything goes wrong, it stops the machine, because a half installed one is
+open to the internet.
 
 **Why not build a second image?** An image takes many minutes to make, needs its own clean-up
 and is out of date after every change to the program. Sending a file takes seconds.
@@ -181,5 +182,8 @@ cd terraform/listener
 AWS_PROFILE=range-admin tofu destroy
 ```
 
-This gives the address back, so remove the two DNS records at the same time. Otherwise the
+OpenTofu looks up the base image first, and stops if there is none, for example after
+`range nuke yes`. The listener then stays and costs money. In that case, add `-refresh=false`.
+
+A destroy gives the address back, so remove the two DNS records at the same time. Otherwise the
 next owner of the address could answer for your subdomain.
