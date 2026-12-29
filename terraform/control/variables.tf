@@ -5,7 +5,7 @@ variable "alert_email" {
 }
 
 variable "data_bucket" {
-  description = "Name of the data bucket, which bootstrap made. It holds the lock and the baseline."
+  description = "Name of the data bucket, which bootstrap made. It holds the lock files and the baseline."
   type        = string
 }
 

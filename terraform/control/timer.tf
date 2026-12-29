@@ -1,13 +1,14 @@
 # The delete timer. 'range' starts one execution per lab, before it builds anything:
 #   name = lab_id, input = {"lab_id": "...", "expires_at": "2030-01-31T12:00:00Z"}
 #
-# Wait until the lab expires, delete it, look again a minute later, release the lock.
-# If that does not work, send an alert, fail, and keep the lock, so that nobody
-# builds a new lab next to the remains of an old one.
+# Wait until the lab expires, delete it, look again a minute later, free its slot.
+# If that does not work, send an alert, fail, and keep the slot, so that no new lab gets
+# the addresses of one that still exists.
 
 locals {
   # One pass of the janitor over this lab. It fails while anything is left, so the
-  # retry is what repeats the deleting: every 30 seconds, for at least 40 minutes.
+  # retry is what repeats the deleting: every 30 seconds, for at least 40 minutes. The
+  # same retry helps if many labs expire together and AWS refuses some calls for a while.
   sweep = {
     Type     = "Task"
     Resource = "arn:aws:states:::lambda:invoke"
@@ -67,7 +68,7 @@ resource "aws_sfn_state_machine" "delete" {
         Parameters = {
           TopicArn    = aws_sns_topic.alerts.arn
           Subject     = "no-way-out: a lab was not deleted"
-          "Message.$" = "States.Format('Lab {} is not cleaned up, and its lock was kept. docs/deletion.md says what to do. The last error: {}', $.lab_id, States.JsonToString($.error))"
+          "Message.$" = "States.Format('Lab {} is not cleaned up, and its slot stays taken. docs/deletion.md says what to do. The last error: {}', $.lab_id, States.JsonToString($.error))"
         }
         ResultPath = null
         Retry      = [{ ErrorEquals = ["States.ALL"], IntervalSeconds = 10, BackoffRate = 2, MaxAttempts = 5 }]
@@ -77,7 +78,7 @@ resource "aws_sfn_state_machine" "delete" {
       NotClean = {
         Type  = "Fail"
         Error = "NotClean"
-        Cause = "Something is left of the lab, or its lock could not be released"
+        Cause = "Something is left of the lab, or its slot could not be freed"
       }
     }
   })
