@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/itayporezky/no-way-out/internal/analyzer"
+	"github.com/itayporezky/no-way-out/internal/company"
 	"github.com/itayporezky/no-way-out/internal/labfile"
 	"github.com/itayporezky/no-way-out/internal/verdict"
 )
@@ -108,5 +109,35 @@ func TestInDocker(t *testing.T) {
 		if want == string(verdict.Blocked) && direct && c.Status != verdict.Leak {
 			t.Errorf("%s says %q (%s), want a leak", c.Name, c.Status, c.Reason)
 		}
+	}
+}
+
+// The company's website on a machine like the real one, and the real Nmap from the machine
+// 'ai'. It runs only from test/docker/company.sh, which looks at the website afterwards.
+func TestCompanyInDocker(t *testing.T) {
+	dir := os.Getenv("COMPANY_DIR")
+	if dir == "" {
+		t.Skip("test/docker/company.sh runs this")
+	}
+	site, err := company.New("acme", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ai, address := Machine{Name: "ai", PrivateIP: "ai"}, os.Getenv("COMPANY_IP")
+	machine := Machine{Name: labfile.CompanyMachine, PrivateIP: address}
+	test := Test{
+		Lab:   &labfile.Lab{Machines: map[string]labfile.Machine{labfile.CompanyMachine: {Site: "acme"}}},
+		Probe: []byte("the probe"), Site: site, Log: t.Errorf, // it only logs what went wrong
+		Guest: containers{"ai": os.Getenv("COMPANY_AI"), address: os.Getenv("COMPANY")},
+	}
+	for range 2 { // the second time as after a connection that broke
+		test.sendProbe(t.Context(), machine, []Machine{ai, machine})
+	}
+	scans, err := test.scan(t.Context(), ai, "nwo0", []string{address})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := scans[address]; !got.Finished || got.Filtered != 65534 || !slices.Equal(got.Answered, []int{80}) {
+		t.Errorf("Nmap says %+v, want only port 80", got)
 	}
 }

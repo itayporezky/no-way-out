@@ -86,6 +86,7 @@ test: init-tofu
 # Test in Docker: the probe, the listener and its installation, SSH logins, and packages
 test-docker:
     test/docker/run.sh
+    test/docker/company.sh
     test/docker/guest.sh
     test/docker/listener.sh
     test/docker/packages.sh
