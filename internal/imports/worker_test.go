@@ -338,16 +338,16 @@ func TestRunEnds(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		looks := 0
 		s.worker.Shell = shellFunc(func(context.Context) ([]byte, error) {
-			if looks++; looks == 5 { // so four failures are not enough
+			if looks++; looks == 30 { // a break of a minute and a half is not enough
 				return nil, nil
 			}
 			return nil, errors.New("no route")
 		})
 		start := time.Now()
-		if err := s.worker.Run(t.Context()); !errors.Is(err, ErrNoAnswer) || looks != 10 {
-			t.Errorf("%v after %d looks", err, looks)
+		if err := s.worker.Run(t.Context()); !errors.Is(err, ErrNoAnswer) {
+			t.Errorf("got %v", err)
 		}
-		if took := time.Since(start); took != 9*lookPause {
+		if took := time.Since(start); took != 30*lookPause+mostSilent {
 			t.Errorf("it took %v", took)
 		}
 

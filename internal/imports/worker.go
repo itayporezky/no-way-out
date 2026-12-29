@@ -10,14 +10,14 @@ import (
 	"time"
 )
 
-// ErrNoAnswer means that the package server could not be reached several times in a row.
+// ErrNoAnswer means that the package server could not be reached for some minutes.
 // The caller knows how to find out if the lab still exists.
 var ErrNoAnswer = errors.New("the package server does not answer")
 
 const (
 	lookPause  = 3 * time.Second
 	lookTime   = 30 * time.Second // ssh gives up on a connection after 20
-	mostFailed = 5                // looks in a row
+	mostSilent = 2 * time.Minute  // so a short break of our network does not matter
 	retryPause = 30 * time.Second
 	bytesPerMB = 1_000_000
 )
@@ -43,19 +43,23 @@ func (w *Worker) Run(ctx context.Context) error {
 	}
 	defer r.record.close()
 
-	failed := 0
+	var silent time.Time // since when it does not answer. Zero if it does
 	for {
 		err := r.look(ctx)
 		if ctx.Err() != nil {
 			return context.Cause(ctx)
 		}
-		if err == nil {
-			failed = 0
-		} else if failed++; failed == mostFailed {
+		switch {
+		case err == nil:
+			silent = time.Time{}
+			// Only now, because a copy would fail too while nothing answers, and its tries are counted
+			if err := r.answer(ctx); err != nil {
+				return err
+			}
+		case silent.IsZero():
+			silent = time.Now()
+		case time.Since(silent) >= mostSilent:
 			return fmt.Errorf("%w: %w", ErrNoAnswer, err)
-		}
-		if err := r.answer(ctx); err != nil {
-			return err
 		}
 		select {
 		case <-ctx.Done():

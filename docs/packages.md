@@ -245,9 +245,10 @@ It starts only if
 | the AWS login or the SSH certificate (50 minutes) runs out | `the login has ended. Log in again and start the same command: it goes on where it was` | 1 |
 | the package server does not answer, but the lab has its slot | the error | 1 |
 
-A lab that is being deleted loses its machines first and its slot some minutes later. So when the
-package server is silent, the command looks at the slot for up to 5 minutes before it calls that
-an error.
+When the package server is silent, the command keeps trying for 2 minutes, so a short break of our
+network does not end it. A lab that is being deleted loses its machines first and its slot some
+minutes later. So after that the command looks at the slot for up to 5 minutes before it calls the
+silence an error.
 
 It uses one connection of the tunnel endpoint at a time. Next to a full `range test`, which uses 18
 of the 20, at most two of these commands can run.
