@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -42,7 +43,24 @@ func OpenTofu(root, stateBucket, labID string) (*Tofu, error) {
 			return nil, err
 		}
 	}
-	file, err := os.OpenFile(filepath.Join(t.Dir, "busy"), os.O_CREATE|os.O_RDWR, 0o600)
+	if t.busy, err = Hold(labID); err != nil {
+		return nil, err
+	}
+	return t, nil
+}
+
+// Hold takes the lab for this process until the file is closed, or returns ErrBusy.
+// The file is outside the repository, so that every worktree uses the same one.
+func Hold(labID string) (*os.File, error) {
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Join(cache, "no-way-out/busy")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	file, err := os.OpenFile(filepath.Join(dir, labID), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -53,8 +71,7 @@ func OpenTofu(root, stateBucket, labID string) (*Tofu, error) {
 		}
 		return nil, err
 	}
-	t.busy = file
-	return t, nil
+	return file, nil
 }
 
 func (t *Tofu) settings() string { return filepath.Join(t.Dir, "lab.tfvars.json") }
@@ -120,7 +137,7 @@ func (t *Tofu) command(limit time.Duration, args ...string) *exec.Cmd {
 	}
 	cmd := exec.Command("timeout", append(timeout, args...)...)
 	cmd.Dir = t.Root
-	cmd.Env = append(os.Environ(),
+	cmd.Env = append(cleanEnv(os.Environ()),
 		// One folder per lab, because OpenTofu remembers in it which state file to use
 		"TF_DATA_DIR="+filepath.Join(t.Dir, "terraform"),
 		// Shared by all labs, so the provider is downloaded once
@@ -128,6 +145,14 @@ func (t *Tofu) command(limit time.Duration, args ...string) *exec.Cmd {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.ExtraFiles = []*os.File{t.busy} // keeps the lab taken, see OpenTofu
 	return cmd
+}
+
+// cleanEnv drops what would change the lab from outside its settings file. The worst is
+// a forgotten TF_VAR_leak from an experiment: it opens a way out without a word.
+func cleanEnv(env []string) []string {
+	return slices.DeleteFunc(env, func(entry string) bool {
+		return strings.HasPrefix(entry, "TF_VAR_") || strings.HasPrefix(entry, "TF_CLI_ARGS")
+	})
 }
 
 // run sends all output to a file. A pipe through us would break if we are killed.

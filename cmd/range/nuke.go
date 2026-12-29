@@ -55,9 +55,7 @@ func nuke(ctx context.Context, yes bool) error {
 	}
 	for _, labID := range slices.Sorted(maps.Keys(labs)) {
 		log("deleting lab %s", labID)
-		// Without an end time, Delete skips OpenTofu and keeps the timer
-		runner := lifecycle.Runner{Steps: steps{session: s}, Log: log}
-		failed = append(failed, runner.Delete(ctx, lifecycle.Lab{ID: labID}, false))
+		failed = append(failed, s.nukeLab(ctx, labID))
 	}
 
 	log("deleting what image builds left behind")
@@ -78,6 +76,22 @@ func nuke(ctx context.Context, yes bool) error {
 		log("nothing of ours is left in the layers lab and image")
 	}
 	return errors.Join(failed...)
+}
+
+func (s *session) nukeLab(ctx context.Context, labID string) error {
+	runner := lifecycle.Runner{Steps: steps{session: s}, Log: log}
+	busy, err := lifecycle.Hold(labID)
+	if errors.Is(err, lifecycle.ErrBusy) {
+		// OpenTofu may create more after we looked, so this lab must keep its lock
+		return errors.Join(
+			runner.Repeat(func() ([]sweep.Resource, error) { return sweep.Delete(ctx, s.ec2, labID) }),
+			fmt.Errorf("lab %s may get new things, so its lock and its timer stay: %w", labID, err))
+	}
+	if err == nil {
+		defer func() { _ = busy.Close() }()
+	}
+	// Without an end time, Delete skips OpenTofu and keeps the timer
+	return runner.Delete(ctx, lifecycle.Lab{ID: labID}, false)
 }
 
 // labsAndImages leaves out other layers, which are not nuke's to delete.

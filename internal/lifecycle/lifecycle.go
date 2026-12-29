@@ -21,6 +21,7 @@ const (
 	minApply   = 6 * time.Minute  // the tunnel endpoint alone can take this long
 	sweepFor   = 10 * time.Minute
 	sweepPause = 15 * time.Second
+	stragglers = time.Minute // until AWS surely lists what was created last
 )
 
 // Lab is what every step needs to know.
@@ -146,7 +147,8 @@ func (r Runner) build(ctx context.Context, lab Lab) (applied bool, err error) {
 // sure means that nothing can still be building this lab and its state file is
 // complete. In doubt the timer stays: it costs nothing and looks again at expiry.
 func (r Runner) Delete(ctx context.Context, lab Lab, sure bool) error {
-	if TofuLimit(lab) < time.Minute {
+	alone := TofuLimit(lab) < time.Minute // the timer may have come and gone
+	if alone {
 		r.Log("the timer is due or the end time is not known, so skipping OpenTofu and deleting by tag")
 		sure = false
 	} else {
@@ -158,7 +160,16 @@ func (r Runner) Delete(ctx context.Context, lab Lab, sure bool) error {
 	}
 
 	// Always, because a killed apply can create things its state file never saw
-	if err := r.Repeat(func() ([]sweep.Resource, error) { return r.Steps.Sweep(ctx, lab.ID) }); err != nil {
+	pass := func() ([]sweep.Resource, error) { return r.Steps.Sweep(ctx, lab.ID) }
+	err := r.Repeat(pass)
+	if err == nil && alone {
+		// AWS lists can be late, and no timer may be left to look again. So do what it
+		// does: look twice.
+		r.Log("nothing left, looking again in %s", stragglers)
+		time.Sleep(stragglers)
+		err = r.Repeat(pass)
+	}
+	if err != nil {
 		return fmt.Errorf("%w. The lock and the timer stay", err)
 	}
 	r.Log("nothing left of %s", lab.ID)

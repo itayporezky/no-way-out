@@ -20,6 +20,8 @@ import (
 // The state machine that deletes labs, made by terraform/control
 const timerName = "no-way-out-delete"
 
+const maxClockError = time.Minute
+
 // steps does the steps of package lifecycle for real. Init and Apply come from Tofu.
 type steps struct {
 	*session
@@ -40,6 +42,11 @@ func (s steps) StartTimer(ctx context.Context, lab lifecycle.Lab) error {
 	})
 	if err != nil {
 		return err
+	}
+	// The timer goes by AWS's clock and we go by ours. If ours is slow, the timer could
+	// find nothing and end before the lab is built.
+	if off := time.Since(aws.ToTime(started.StartDate)).Abs(); off > maxClockError {
+		return fmt.Errorf("the clock of this computer is wrong by %s, set it first", off.Round(time.Second))
 	}
 	return s.timerRuns(ctx, started.ExecutionArn)
 }

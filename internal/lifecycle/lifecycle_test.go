@@ -302,7 +302,7 @@ func TestLaptopSleepsDuringApply(t *testing.T) {
 		if err := w.runner().Create(t.Context(), lab); err == nil {
 			t.Error("no error")
 		}
-		wantCalls(t, w, "start timer", "take lock", "init", "apply", "sweep", "release lock")
+		wantCalls(t, w, "start timer", "take lock", "init", "apply", "sweep", "sweep", "release lock")
 		w.checkSafe()
 	})
 }
@@ -365,6 +365,38 @@ func TestDelete(t *testing.T) {
 		if err := w.runner().Delete(t.Context(), Lab{ID: "a"}, true); err != nil {
 			t.Fatal(err)
 		}
-		wantCalls(t, w, "sweep", "release lock")
+		wantCalls(t, w, "sweep", "sweep", "release lock")
 	})
+	inBubble(t, "looks again if no timer may be left, because AWS lists can be late", func(t *testing.T, lab Lab) {
+		w := running(t)
+		w.timer = false
+		listed := time.Now().Add(30 * time.Second)
+		w.before = func(step string) {
+			if step == "release lock" && w.exists {
+				t.Error("the lock was released while something was left")
+			}
+		}
+		late := lateList{w, listed}
+		runner := w.runner()
+		runner.Steps = late
+		if err := runner.Delete(t.Context(), Lab{ID: "a"}, false); err != nil {
+			t.Fatal(err)
+		}
+		if w.exists {
+			t.Error("something is left")
+		}
+	})
+}
+
+// lateList is a world where AWS does not list the lab before a certain time.
+type lateList struct {
+	*world
+	from time.Time
+}
+
+func (l lateList) Sweep(ctx context.Context, labID string) ([]sweep.Resource, error) {
+	if time.Now().Before(l.from) {
+		return nil, l.step("sweep")
+	}
+	return l.world.Sweep(ctx, labID)
 }

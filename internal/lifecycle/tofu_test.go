@@ -14,6 +14,7 @@ import (
 // 'timeout' command around it is the real one.
 func fakeRepo(t *testing.T, script string) string {
 	t.Helper()
+	t.Setenv("XDG_CACHE_HOME", t.TempDir()) // the busy files of real labs are there
 	root := t.TempDir()
 	if err := os.Mkdir(filepath.Join(root, "scripts"), 0o700); err != nil {
 		t.Fatal(err)
@@ -73,6 +74,25 @@ func TestTofuWithoutTimeDoesNotStart(t *testing.T) {
 	}
 }
 
+// The experiments export TF_VAR_leak=dns-on to make a hole. It must not reach a real lab.
+func TestTofuIgnoresSettingsFromTheShell(t *testing.T) {
+	t.Setenv("TF_VAR_leak", "dns-on")
+	t.Setenv("TF_CLI_ARGS_apply", "-var=leak=dns-on")
+	t.Setenv("AWS_SESSION_TOKEN", "needed")
+	tofu := open(t, fakeRepo(t, `env`))
+	if err := tofu.Apply(time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(filepath.Join(tofu.Dir, "tofu.log"))
+	log := string(data)
+	if strings.Contains(log, "dns-on") {
+		t.Errorf("a setting from the shell reached OpenTofu:\n%s", log)
+	}
+	if !strings.Contains(log, "AWS_SESSION_TOKEN=needed") || !strings.Contains(log, "TF_DATA_DIR=") {
+		t.Error("OpenTofu lost the login or its own folder")
+	}
+}
+
 func TestOnlyOneAtATime(t *testing.T) {
 	root := fakeRepo(t, `true`)
 	first := open(t, root)
@@ -81,6 +101,17 @@ func TestOnlyOneAtATime(t *testing.T) {
 	}
 	if _, err := OpenTofu(root, "bucket", "a"); !errors.Is(err, ErrBusy) {
 		t.Errorf("error is %v, want busy", err)
+	}
+}
+
+// Two worktrees have different folders, but build and delete the same labs.
+func TestOnlyOneAtATimeInAllWorktrees(t *testing.T) {
+	first := open(t, fakeRepo(t, `true`))
+	if _, err := OpenTofu(t.TempDir(), "bucket", "a"); !errors.Is(err, ErrBusy) {
+		t.Errorf("error is %v, want busy", err)
+	}
+	if err := first.Apply(time.Minute); err != nil {
+		t.Error(err)
 	}
 }
 

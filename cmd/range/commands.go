@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/itayporezky/no-way-out/internal/audit"
@@ -83,8 +84,7 @@ func deleteLab(ctx context.Context, labID string) error {
 	}
 	if labID == "" {
 		if current == nil {
-			log("no active lab")
-			return nil
+			return noActiveLab(ctx, s)
 		}
 		labID = current.LabID
 	}
@@ -97,6 +97,22 @@ func deleteLab(ctx context.Context, labID string) error {
 		return err
 	}
 	return lifecycle.Runner{Steps: steps{s, tofu}, Log: log}.Delete(ctx, lab, tofu.Built())
+}
+
+// noActiveLab fails if something of a lab exists without a lock. Else 'range delete'
+// would look like a success while machines still run.
+func noActiveLab(ctx context.Context, s *session) error {
+	ours, err := sweep.ListProject(ctx, s.ec2)
+	if err != nil {
+		return err
+	}
+	left := slices.DeleteFunc(ours, func(r sweep.Resource) bool { return r.Layer != "lab" })
+	if len(left) == 0 {
+		log("no active lab")
+		return nil
+	}
+	show(left)
+	return errors.New("no lab has the lock, but these things of a lab exist. Name the lab: 'range delete LAB_ID'")
 }
 
 func status(ctx context.Context) error {
