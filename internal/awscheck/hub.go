@@ -7,6 +7,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
+
+	"github.com/itayporezky/no-way-out/internal/lock"
 )
 
 // labRanges holds the addresses of every slot, see docs/parallel.md.
@@ -102,7 +104,7 @@ func (c *checker) checkHubRoutes(s *setting, routes []types.Route, link string) 
 			continue
 		}
 		to, err := netip.ParsePrefix(aws.ToString(r.DestinationCidrBlock))
-		if err != nil || to.Bits() != 24 || !labRanges.Contains(to.Addr()) || r.VpcPeeringConnectionId == nil {
+		if err != nil || !ofASlot(to) || r.VpcPeeringConnectionId == nil {
 			s.wrong("the hub has a route to %s", destination(r))
 			continue
 		}
@@ -118,6 +120,16 @@ func (c *checker) checkHubRoutes(s *setting, routes []types.Route, link string) 
 	if !found {
 		s.unclear("the hub has no route to this lab")
 	}
+}
+
+// ofASlot says whether these are the addresses that a lab can have.
+func ofASlot(addresses netip.Prefix) bool {
+	for slot := 1; slot <= lock.Slots; slot++ {
+		if addresses == lock.Addresses(slot) {
+			return true
+		}
+	}
+	return false
 }
 
 // checkTunnels makes sure that the hub's endpoint is the only thing in the hub that has an

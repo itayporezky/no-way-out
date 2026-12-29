@@ -44,7 +44,9 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Build range and the probe
-        run: scripts/tool.sh just build
+        run: |
+          scripts/tool.sh just build
+          scripts/tool.sh tofu version # downloads it once, and not once for every lab
 
       - uses: ./.github/actions/aws-login
         with:

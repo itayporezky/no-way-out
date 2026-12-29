@@ -357,6 +357,9 @@ func TestWrongSettings(t *testing.T) {
 		{"hub route to somewhere else", verdict.HubAsExpected, func(f *fake) {
 			f.tables[hubTable].Routes = append(f.tables[hubTable].Routes, hubRoute("10.30.0.0/24", "pcx-lab5"))
 		}},
+		{"hub route to a slot that does not exist", verdict.HubAsExpected, func(f *fake) {
+			f.tables[hubTable].Routes = append(f.tables[hubTable].Routes, hubRoute("10.20.200.0/24", "pcx-lab5"))
+		}},
 		{"hub route to a lab through a machine", verdict.HubAsExpected, func(f *fake) {
 			f.tables[hubTable].Routes[2] = types.Route{DestinationCidrBlock: aws.String("10.20.5.0/24"), NetworkInterfaceId: aws.String("eni-x")}
 		}},

@@ -32,14 +32,18 @@ type Report struct {
 	verdict.Report
 }
 
-// Save writes report.json into the folder.
+// Save writes report.json into the folder. It gets its name only when it is complete, because
+// a cancelled GitHub run may read it while we still work.
 func (r Report) Save(dir string) (string, error) {
 	data, err := json.MarshalIndent(r, "", "  ")
 	if err != nil {
 		return "", err
 	}
 	path := filepath.Join(dir, "report.json")
-	return path, os.WriteFile(path, append(data, '\n'), 0o600)
+	if err := os.WriteFile(path+".new", append(data, '\n'), 0o600); err != nil {
+		return "", err
+	}
+	return path, os.Rename(path+".new", path)
 }
 
 // Print shows every check and the second opinion as lines of a table, and then the
