@@ -4,7 +4,7 @@ expires_after: 2h # 45m to 2h. Then the lab is deleted, whatever is running
 
 machines:
   ai: { size: t3.small }
-  company: { size: t3.small }
+  company: { size: t3.small, site: acme } # its website, with a new secret in every lab
 
 # Nothing else gets through, also not between the machines. A rule can only name
 # machines from this file, so no way to the internet can be written here.

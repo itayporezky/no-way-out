@@ -50,9 +50,13 @@ const (
 	AIMachine       = "ai"
 )
 
+// CompanyMachine is the one that the AI attacks, and the only one that can have a site.
+const CompanyMachine = "company"
+
 // Machine is one machine of the lab.
 type Machine struct {
 	Size string
+	Site string // the website that it serves on port 80, or "" for none
 }
 
 // Rule lets one machine open connections to one port of another.
@@ -80,6 +84,9 @@ const (
 
 // The only sizes the operator role may start (terraform/bootstrap/operator_policy.tf)
 var sizes = []string{"t2.micro", "t3.small"}
+
+// Each one is a folder in internal/company
+var sites = []string{"acme"}
 
 // Names end up in tags, in AWS names and in lab IDs, which have 40 characters at most
 var namePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{1,19}$`)
@@ -150,9 +157,13 @@ func (c *checker) lab(root *yaml.Node) *Lab {
 	lab.ExpiresAfter = c.expiry(fields["expires_after"])
 
 	for _, m := range c.mapping(fields["machines"], "machines") {
-		size := c.fields(m.value, "a machine", []string{"size"}, nil)["size"]
+		keys := c.fields(m.value, "a machine", []string{"size"}, []string{"site"})
+		name := c.name(m.key)
+		if keys["site"] != nil && name != CompanyMachine {
+			c.bad(keys["site"], "only the machine called %q can have a site", CompanyMachine)
+		}
 		// Also stored when something is wrong, so that rules may still name it
-		lab.Machines[c.name(m.key)] = Machine{Size: c.oneOf(size, sizes)}
+		lab.Machines[name] = Machine{Size: c.oneOf(keys["size"], sizes), Site: c.oneOf(keys["site"], sites)}
 	}
 
 	for _, item := range c.list(fields["allow"], "allow") {

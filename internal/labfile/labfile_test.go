@@ -41,7 +41,7 @@ func TestLoad(t *testing.T) {
 	want := &Lab{
 		Name:         "acme",
 		ExpiresAfter: 2 * time.Hour,
-		Machines:     map[string]Machine{"ai": {"t3.small"}, "company": {"t2.micro"}},
+		Machines:     map[string]Machine{"ai": {Size: "t3.small"}, "company": {Size: "t2.micro"}},
 		Allow: []Rule{
 			{"ai", "company", "tcp", 80},
 			{"ai", "company", "tcp", 8081},
@@ -62,6 +62,9 @@ func TestDemoLab(t *testing.T) {
 	if len(lab.Machines) != 3 || lab.Imports == nil {
 		t.Errorf("the demo lab has no package server: %+v", lab)
 	}
+	if lab.Machines["company"].Site != "acme" {
+		t.Errorf("the demo lab has no company to attack: %+v", lab)
+	}
 }
 
 // withServer is the good file with a package server.
@@ -75,10 +78,23 @@ func TestPackageServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want.Machines["packages"] = Machine{"t3.small"}
+	want.Machines["packages"] = Machine{Size: "t3.small"}
 	want.Allow = append(want.Allow, Rule{"ai", "packages", "tcp", 8081})
 	want.Imports = &Imports{MinAgeDays: 14, MaxRequests: 30, MaxPackages: 60, MaxTotalMB: 300}
 	if got, err := load(t, withServer); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("got  %+v, %v\nwant %+v", got, err, want)
+	}
+}
+
+// The website is only a key of its machine. The rest of the lab stays as it was.
+func TestSite(t *testing.T) {
+	want, err := load(t, good)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want.Machines["company"] = Machine{Size: "t2.micro", Site: "acme"}
+	got, err := load(t, strings.Replace(good, "size: t2.micro", "size: t2.micro, site: acme", 1))
+	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("got  %+v, %v\nwant %+v", got, err, want)
 	}
 }
@@ -111,6 +127,9 @@ func TestProblems(t *testing.T) {
 
 		{"unknown key", "lab: acme", "lab: acme\nregion: us-east-1", []string{`2: the lab file has no key "region"`}},
 		{"unknown machine key", "size: t3.small", "size: t3.small, public: true", []string{`4: a machine has no key "public"`}},
+		{"site on another machine", "size: t3.small", "size: t3.small, site: acme", []string{`4: only the machine called "company" can have a site`}},
+		{"unknown site", "size: t2.micro", "size: t2.micro, site: other", []string{`5: "other" is not one of: acme`}},
+		{"empty site", "size: t2.micro", "size: t2.micro, site: ", []string{"5: one value is expected here"}},
 		{"unknown rule key", "from: ai", "from: ai, cidr: 0.0.0.0/0", []string{`7: a rule has no key "cidr"`}},
 		{"missing name", "lab: acme\n", "", []string{`1: the lab file needs the key "lab"`}},
 		{"missing size", "{ size: t3.small }", "{ }", []string{`4: a machine must be a list of "key: value" pairs`}},
