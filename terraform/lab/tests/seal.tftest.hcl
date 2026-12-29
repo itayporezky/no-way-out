@@ -76,10 +76,22 @@ run "sealed" {
   # Rules can also be written inside the group itself
   assert {
     condition = alltrue([
-      for group in concat([aws_security_group.machines], values(aws_security_group.machine)) :
-      length(group.egress) == 0
+      for group in concat(
+        [aws_security_group.endpoint, aws_security_group.machines],
+        values(aws_security_group.machine),
+      ) : length(group.egress) == 0 && length(group.ingress) == 0
     ])
-    error_message = "The machines must have no outbound rule."
+    error_message = "Groups must have no rules of their own. Write each rule as its own resource, so that these tests see it."
+  }
+
+  assert {
+    condition = alltrue([
+      for group in concat(
+        [aws_security_group.endpoint, aws_security_group.machines],
+        values(aws_security_group.machine),
+      ) : startswith(group.name, "lab-")
+    ])
+    error_message = "AWS refuses a group name that starts with sg-, which a lab name may do."
   }
 
   assert {

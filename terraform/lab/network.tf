@@ -46,8 +46,10 @@ resource "aws_ec2_instance_connect_endpoint" "lab" {
   tags = { Name = var.lab_id }
 }
 
+# Group names start with "lab-" because AWS refuses names that start with "sg-", and
+# someone may call a lab that.
 resource "aws_security_group" "endpoint" {
-  name        = "${var.lab_id}-endpoint"
+  name        = "lab-${var.lab_id}-endpoint"
   description = "Tunnel endpoint: may only reach SSH on the machines"
   vpc_id      = aws_vpc.lab.id
 }
@@ -67,7 +69,7 @@ resource "aws_vpc_security_group_egress_rule" "endpoint_to_machines" {
 # rule, and the provider removes it when it creates the group. Replies to SSH
 # still get back, because security groups remember connections.
 resource "aws_security_group" "machines" {
-  name        = "${var.lab_id}-machines"
+  name        = "lab-${var.lab_id}-machines"
   description = "Lab machines: SSH from the tunnel endpoint, nothing out"
   vpc_id      = aws_vpc.lab.id
 }
@@ -88,7 +90,7 @@ resource "aws_vpc_security_group_ingress_rule" "machines_from_endpoint" {
 resource "aws_security_group" "machine" {
   for_each = var.machines
 
-  name        = "${var.lab_id}-machine-${each.key}"
+  name        = "lab-${var.lab_id}-machine-${each.key}"
   description = "Only ${each.key}: the connections that the lab file allows"
   vpc_id      = aws_vpc.lab.id
 }
