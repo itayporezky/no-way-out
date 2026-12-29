@@ -296,7 +296,9 @@ old_timer() {
     say "lab A deleted early: $count things, slot: $holder, timer: $timer"
     [ "$count $holder $timer" = "0 nobody RUNNING" ] || die "lab A must be gone with its timer still running"
 
-    create 30m # gets the slot that A had, so also the same addresses
+    # Gets the slot that A had, so also the same addresses. It lives long enough that it is
+    # not about to expire when the timer of A is done, or 'range delete' keeps B's timer
+    create 40m
     read_expiry "$lab_id"
     finish_range
     look "$lab_id" || die "AWS did not answer"
