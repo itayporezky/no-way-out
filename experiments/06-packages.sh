@@ -166,7 +166,8 @@ decisions=$PWD/runs/$lab_id/imports.jsonl
 declare -A machine=([ai]=$(find_machine ai) [packages]=$(find_machine packages))
 [[ "${machine[ai]} ${machine[packages]}" =~ ^i-[0-9a-f]+\ i-[0-9a-f]+$ ]] || die "AWS does not show the machines of the lab"
 operator scripts/lab-ssh.sh --make-login "$ssh_login"
-server=$(on ai 'sudo -iu agent pip config get global.index-url')
+# This pip finds the setting only if told which file it is in
+server=$(on ai 'sudo -iu agent pip config --global get global.index-url')
 server=${server%/simple/}
 [[ $server =~ ^http://10\.20\.[0-9.]+:8081$ ]] || die "pip on ai asks '$server'"
 
