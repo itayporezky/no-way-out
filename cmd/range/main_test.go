@@ -8,6 +8,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/itayporezky/no-way-out/internal/labfile"
+	"github.com/itayporezky/no-way-out/internal/sealtest"
+	"github.com/itayporezky/no-way-out/internal/verdict"
 )
 
 // None of these may get as far as asking for an AWS login.
@@ -33,6 +37,31 @@ func TestFlagsAfterTheFile(t *testing.T) {
 		words, err := parse(flags, strings.Fields(line), 1)
 		if err != nil || !slices.Equal(words, []string{"lab.yaml"}) || *expiresIn != 12*time.Minute {
 			t.Errorf("%s: %q, %s, %v", line, words, *expiresIn, err)
+		}
+	}
+}
+
+// A lab can be blocked for a reason that has nothing to do with the leak
+func TestMissedDNS(t *testing.T) {
+	lab := &labfile.Lab{Machines: map[string]labfile.Machine{"ai": {}, "company": {}}}
+	setting := verdict.Check{Name: verdict.DNSOff, Status: verdict.WrongSetting}
+	ai := verdict.Check{Machine: "ai", Name: "aws-dns", Status: verdict.Leak}
+	company := verdict.Check{Machine: "company", Name: "aws-dns", Status: verdict.Leak}
+	for name, test := range map[string]struct {
+		checks []verdict.Check
+		want   []string
+	}{
+		"all noticed":     {[]verdict.Check{setting, ai, company}, nil},
+		"one machine did": {[]verdict.Check{setting, ai}, []string{"the probe on company"}},
+		"another wrong setting": {[]verdict.Check{
+			{Name: verdict.FirewallAsAsked, Status: verdict.WrongSetting},
+			{Name: verdict.DNSOff, Status: verdict.AsExpected},
+			{Machine: "ai", Name: "aws-dns", Status: verdict.NoPathFound},
+		}, []string{"the settings check", "the probe on ai", "the probe on company"}},
+	} {
+		report := sealtest.Report{Report: verdict.Report{Overall: verdict.Blocked, Checks: test.checks}}
+		if got := missedDNS(report, lab); !slices.Equal(got, test.want) {
+			t.Errorf("%s: got %q, want %q", name, got, test.want)
 		}
 	}
 }
