@@ -82,9 +82,10 @@ test: init-tofu
         go test ./...
     fi
 
-# Test the probe, the listener and the listener's installation in Docker
+# Test the probe, the listener, the SSH login and the listener's installation in Docker
 test-docker:
     test/docker/run.sh
+    test/docker/guest.sh
     test/docker/listener.sh
 
 # gitleaks passes with "no leaks found" when git itself fails, so 'secrets' runs
