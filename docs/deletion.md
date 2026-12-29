@@ -2,7 +2,8 @@
 
 A lab must disappear even if the laptop that built it is switched off. So the last
 word is inside AWS, and it goes by tags, not by OpenTofu's record of the lab, which
-can be incomplete after a crash.
+can be incomplete after a crash. Up to nine labs live at the same time, and each one is
+deleted on its own: one that fails or is late changes nothing for the others.
 
 | Who deletes | When | How |
 |---|---|---|
@@ -21,10 +22,11 @@ idle: a timer that waits is free, and the rest fits in what AWS gives away each 
   its own execution, named after the lab.
 - **The janitor** is one small Lambda (`cmd/janitor`) with three jobs: `sweep`,
   `release` and `audit`. Its role can only delete things that carry both tags
-  `project=no-way-out` and `layer=lab`. AWS checks that, so a bug in our code cannot
-  delete the older things in this account.
-- **The lock** is the file `lab/active.json` in the data bucket. It names the one lab
-  that may exist.
+  `project=no-way-out` and `layer=lab`, and routes in the hub's table. AWS checks that, so
+  a bug in our code cannot delete the older things in this account.
+- **The slots** are the files `lab/slots/1.json` to `9.json` in the data bucket. Each names
+  the lab that has the slot, and so [the addresses](parallel.md#addresses-and-slots) that
+  belong to it. A missing file means that the slot is free.
 - **The check** is the janitor's `audit`, started every hour by EventBridge Scheduler.
 
 ## What the timer does
@@ -35,19 +37,26 @@ idle: a timer that waits is free, and the rest fits in what AWS gives away each 
    at least 40 minutes. An error from AWS counts as failed too, never as "nothing left".
 3. Wait a minute and sweep again. AWS lists can be late, and a create that was cut off
    may still have had a request under way.
-4. Release the lock.
+4. Free the slot.
 
-If step 2, 3 or 4 fails for good, it sends an email and fails, and **the lock stays**. So
-nobody builds a new lab next to the remains of an old one.
+If step 2, 3 or 4 fails for good, it sends an email and fails, and **the slot stays
+taken**. So no new lab gets the addresses of one that still exists. The other slots go on.
 
-**Why the timer starts before the lock is taken.** The order is timer, lock, build. If
-`range` is killed between any two of them, a timer is already running. If another lab has
-the lock, the new timer is stopped and nothing was built.
+**Why the timer starts before the slot is taken.** The order is timer, slot, build. If
+`range` is killed between any two of them, a timer is already running. If other labs have
+all nine slots, the new timer is stopped and nothing was built.
 
-**Why an old timer is harmless.** Say lab A is deleted early, lab B starts, and then A's
-timer goes off. It looks only for things tagged with A and finds none. It reads the lock,
-sees B's name, and leaves it. The delete also names the exact version of the file that
-was read, so a lock that changed in between stays too.
+**Why an old timer is harmless.** Say lab A is deleted early, lab B gets its slot, and then
+A's timer goes off. It looks only for things tagged with A and finds none. It looks for a
+slot file with A's name, finds B's, and leaves it. The delete also names the exact version
+of the file that was read, so a slot that changed hands in between stays too.
+
+**Many timers at the same moment** do not wait for each other. AWS may refuse some calls
+then, because the account asks too much at once. The janitor repeats such a call up to 10
+times, and what still fails is tried again 30 seconds later. The same happens if the account
+may not run enough Lambdas at once, which is
+[possible in a new one](https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html).
+Nine timers and the hourly check need 10.
 
 **What a sleeping laptop can do.** OpenTofu runs under a time limit that ends 5 minutes
 before the lab expires, but that clock stops while the laptop sleeps. If it falls asleep
@@ -59,18 +68,29 @@ that lab. Its machines still switch themselves off 130 minutes after they starte
 
 ## What a sweep deletes, in order
 
-Machines, tunnel endpoint, internet gateway, loose network interfaces, firewall rules,
-security groups, subnets, route tables, the network, loose disks, DHCP options, and what
-[AWS's analyzer](analyzer.md) was asked about the lab.
+Machines, the lab's route in the hub, the peering, internet gateway, loose network
+interfaces, firewall rules, security groups, subnets, route tables, the network, loose
+disks, DHCP options, and what [AWS's analyzer](analyzer.md) was asked about the lab.
 
 That is everything `range-operator` can create for a lab. A pass does not wait: a
 stopping machine holds on to its network for about a minute, AWS refuses to delete that
 network with "dependency violation", and the next pass gets it.
 
 - **Untagged things in a lab's network** count as part of the lab, because AWS makes some,
-  such as a machine's network card. They go with the machine, endpoint or network. A
+  such as a machine's network card. They go with the machine or the network. A
   loose untagged network interface is the exception: IAM cannot tell whose network it is
   in, so the janitor's role may not delete it. It then ends in an alert.
+- **The route in the hub** is the one thing of a lab outside its own network. AWS does not
+  delete it together with the peering. It would stay as a dead route, and block the next lab
+  in the slot. A route cannot have tags, so it belongs to the lab whose peering it leads to.
+  That is why the route goes first, and the peering only when no route in the hub leads to it.
+- **A route is deleted by its addresses**, and the next lab in the slot has the same ones.
+  So a sweep reads the hub's table again right before, and deletes the route only if it
+  still leads to the dead lab. Between that look and the delete are some milliseconds. If a
+  new lab got the slot in them, it would lose its route: nobody could log in, and its test
+  would end as inconclusive.
+- **A new lab looks too.** Before it builds, it deletes a dead route to its own addresses. If
+  the route still works, an older lab is not gone, and nothing is built.
 - **Images are never deleted**, even with lab tags. Without the base image no lab starts.
 - Anything with another project's tag is left alone, wherever it is.
 
@@ -78,9 +98,12 @@ network with "dependency violation", and the next pass gets it.
 
 It sends an email, and deletes nothing, if it finds:
 
-- a lab resource that does not belong to the lab in the lock, or whose lab expired more
-  than 15 minutes ago
-- a lock that expired more than 15 minutes ago
+- a lab resource whose lab has no slot, or expired more than 15 minutes ago
+- a slot whose lab expired more than 15 minutes ago
+- a route in the hub that belongs to no lab
+- anything else in [the hub](parallel.md#the-hub) that does not belong there, such as a machine or a gateway.
+  Its network, subnet, route table, security group and tunnel endpoint are expected. It
+  does not count them: a second one is found by the settings check of every lab
 - a machine or network of an image build. A build takes up to half an hour, so **one
   email while you build an image is normal**. The base images themselves are fine.
 - the listener's machine, if it has been running for more than 12 hours. It switches
@@ -157,12 +180,15 @@ only if there is one.
 
 2. Fix the cause. For something the janitor may not delete, delete it by hand as
    `range-admin`.
-3. Run `range delete LAB_ID`. It sweeps again and releases the lock once nothing is left.
+3. Run `range delete LAB_ID`. It sweeps again and frees the slot once nothing is left. A
+   route in the hub that belongs to no lab needs nothing: the next lab in that slot deletes
+   it.
 
 If a killed image build is what is left, `range nuke` lists it and `range nuke yes` deletes
 it. That also deletes every lab and the base images, so run `just image` afterwards.
 
-Do not delete the lock by hand while anything is left. It is what stops the next lab.
+Do not delete a slot file by hand while anything is left. It keeps the next lab away from
+these addresses.
 
 ## Remove it all
 
