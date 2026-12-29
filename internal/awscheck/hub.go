@@ -111,6 +111,8 @@ func (c *checker) checkHubRoutes(s *setting, routes []types.Route, link string) 
 			if !through(r, link) {
 				s.wrong("the hub's route to this lab leads into another link")
 			}
+		} else if link != "" && through(r, link) {
+			s.wrong("the hub has a route to %s through this lab's link", to)
 		}
 	}
 	if !found {

@@ -11,30 +11,25 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
 )
 
-func (c *checker) checkDNS(s *setting) {
+// checkDNS makes sure that both DNS switches of a network are off.
+func (c *checker) checkDNS(s *setting, vpc types.Vpc) {
 	// AWS answers one attribute per call
-	support, err := c.client.DescribeVpcAttribute(c.ctx, &ec2.DescribeVpcAttributeInput{
-		VpcId: c.vpc.VpcId, Attribute: types.VpcAttributeNameEnableDnsSupport,
-	})
-	switch {
-	case err != nil:
-		s.unknown("DNS support", err)
-	case support.EnableDnsSupport == nil || support.EnableDnsSupport.Value == nil:
-		s.unclear("AWS does not say if DNS support is on")
-	case *support.EnableDnsSupport.Value:
-		s.wrong("DNS support is on")
-	}
-
-	hostnames, err := c.client.DescribeVpcAttribute(c.ctx, &ec2.DescribeVpcAttributeInput{
-		VpcId: c.vpc.VpcId, Attribute: types.VpcAttributeNameEnableDnsHostnames,
-	})
-	switch {
-	case err != nil:
-		s.unknown("DNS hostnames", err)
-	case hostnames.EnableDnsHostnames == nil || hostnames.EnableDnsHostnames.Value == nil:
-		s.unclear("AWS does not say if DNS hostnames are on")
-	case *hostnames.EnableDnsHostnames.Value:
-		s.wrong("DNS hostnames are on")
+	for _, name := range []types.VpcAttributeName{types.VpcAttributeNameEnableDnsSupport, types.VpcAttributeNameEnableDnsHostnames} {
+		answer, err := c.client.DescribeVpcAttribute(c.ctx, &ec2.DescribeVpcAttributeInput{VpcId: vpc.VpcId, Attribute: name})
+		if err != nil {
+			s.unknown(string(name), err)
+			continue
+		}
+		on := answer.EnableDnsSupport
+		if name == types.VpcAttributeNameEnableDnsHostnames {
+			on = answer.EnableDnsHostnames
+		}
+		switch {
+		case on == nil || on.Value == nil:
+			s.unclear("AWS does not say if %s is on", name)
+		case *on.Value:
+			s.wrong("%s is on", name)
+		}
 	}
 }
 

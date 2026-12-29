@@ -24,8 +24,8 @@ can be raised.
 
 And what if the code is wrong, or somebody changes the hub by hand? The seal test reads both
 networks from AWS before and after every test. The setting `hub-as-expected` blocks the lab if
-the hub has a gateway, a machine, a second firewall rule, or a link or route to anything that
-is no lab. The setting `no-route-out` allows a lab exactly one link and one route, to the hub.
+the hub has a gateway, AWS DNS, a machine, a second firewall rule, or a link or route to anything
+that is no lab. The setting `no-route-out` allows a lab exactly one link and one route, to the hub.
 
 ## What is in it
 

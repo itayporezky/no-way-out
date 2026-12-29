@@ -103,7 +103,8 @@ func Check(ctx context.Context, client EC2, book hub.Book, labID string, address
 	asked := &setting{name: MachinesAsAsked, good: "exactly the machines of the lab file, from our own images"}
 	dhcp := &setting{name: DHCPHarmless, good: "DHCP names no server except AWS DNS"}
 
-	c.checkDNS(dns)
+	c.checkDNS(dns, c.vpc)
+	c.checkDNS(hub, c.hub)
 	c.checkDHCP(dhcp)
 	c.checkGateways(route, hub)
 	link := ""

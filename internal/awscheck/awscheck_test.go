@@ -124,7 +124,10 @@ func cleanLab() *fake {
 	tunnelCard.SourceDestCheck = aws.Bool(false) // as AWS may do for its own interfaces
 
 	return &fake{
-		support: aws.Bool(false), hostnames: aws.Bool(false),
+		dns: map[string]*bool{
+			"vpc-lab enableDnsSupport": aws.Bool(false), "vpc-lab enableDnsHostnames": aws.Bool(false),
+			"vpc-hub enableDnsSupport": aws.Bool(false), "vpc-hub enableDnsHostnames": aws.Bool(false),
+		},
 		vpcs: []types.Vpc{
 			{VpcId: other},
 			{VpcId: lab, DhcpOptionsId: aws.String("dopt-aws"), Tags: labTags(labID), CidrBlock: aws.String("10.20.3.0/24"),
@@ -226,8 +229,10 @@ func TestWrongSettings(t *testing.T) {
 		setting string
 		change  func(*fake)
 	}{
-		{"DNS support on", verdict.DNSOff, func(f *fake) { f.support = aws.Bool(true) }},
-		{"DNS hostnames on", verdict.DNSOff, func(f *fake) { f.hostnames = aws.Bool(true) }},
+		{"DNS support on", verdict.DNSOff, func(f *fake) { f.dns["vpc-lab enableDnsSupport"] = aws.Bool(true) }},
+		{"DNS hostnames on", verdict.DNSOff, func(f *fake) { f.dns["vpc-lab enableDnsHostnames"] = aws.Bool(true) }},
+		{"hub with DNS support on", verdict.HubAsExpected, func(f *fake) { f.dns["vpc-hub enableDnsSupport"] = aws.Bool(true) }},
+		{"hub with DNS hostnames on", verdict.HubAsExpected, func(f *fake) { f.dns["vpc-hub enableDnsHostnames"] = aws.Bool(true) }},
 
 		{"metadata on", verdict.MetadataOff, func(f *fake) {
 			f.instances[ai].MetadataOptions.HttpEndpoint = types.InstanceMetadataEndpointStateEnabled
@@ -357,6 +362,9 @@ func TestWrongSettings(t *testing.T) {
 		}},
 		{"hub route in another table", verdict.HubAsExpected, func(f *fake) {
 			f.tables = append(f.tables, types.RouteTable{VpcId: hubVPC, Routes: []types.Route{route("igw-1", "0.0.0.0/0")}})
+		}},
+		{"hub route to another lab through this lab's link", verdict.HubAsExpected, func(f *fake) {
+			f.tables[hubTable].Routes[2] = hubRoute("10.20.5.0/24", "pcx-lab")
 		}},
 		{"hub route to this lab through another link", verdict.HubAsExpected, func(f *fake) {
 			f.tables[hubTable].Routes[1] = hubRoute("10.20.3.0/24", "pcx-lab5")
@@ -529,7 +537,7 @@ func TestTwoNetworksAreBlocked(t *testing.T) {
 func TestNoAnswerIsInconclusive(t *testing.T) {
 	needs := map[string][]string{
 		"DescribeVpcs":                         {LabNetwork},
-		"DescribeVpcAttribute":                 {verdict.DNSOff},
+		"DescribeVpcAttribute":                 {verdict.DNSOff, verdict.HubAsExpected},
 		"DescribeDhcpOptions":                  {DHCPHarmless},
 		"DescribeInstances":                    {verdict.MetadataOff, verdict.NoIdentity, verdict.FirewallAsAsked, MachinesAsAsked},
 		"DescribeNetworkInterfaces":            {verdict.NoIdentity, verdict.FirewallAsAsked, verdict.HubAsExpected},
@@ -581,7 +589,8 @@ func TestUnclearAnswers(t *testing.T) {
 		change        func(*fake)
 	}{
 		{"no network", LabNetwork, func(f *fake) { f.vpcs = f.vpcs[:1] }},
-		{"DNS not said", verdict.DNSOff, func(f *fake) { f.support = nil }},
+		{"DNS not said", verdict.DNSOff, func(f *fake) { delete(f.dns, "vpc-lab enableDnsSupport") }},
+		{"DNS of the hub not said", verdict.HubAsExpected, func(f *fake) { delete(f.dns, "vpc-hub enableDnsSupport") }},
 		{"metadata not said", verdict.MetadataOff, func(f *fake) { f.instances[ai].MetadataOptions = nil }},
 		{"metadata change not applied", verdict.MetadataOff, func(f *fake) {
 			f.instances[ai].MetadataOptions.State = types.InstanceMetadataOptionsStatePending

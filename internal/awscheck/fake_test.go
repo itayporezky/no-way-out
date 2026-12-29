@@ -12,7 +12,7 @@ import (
 // fake is an EC2 that answers from lists. Every page holds one item, so code that
 // forgets to ask for the next page fails the tests.
 type fake struct {
-	support, hostnames *bool
+	dns map[string]*bool // by network and switch, such as "vpc-lab enableDnsSupport"
 
 	vpcs       []types.Vpc
 	subnets    []types.Subnet
@@ -52,10 +52,11 @@ type opt = func(*ec2.Options)
 
 func (f *fake) DescribeVpcAttribute(_ context.Context, in *ec2.DescribeVpcAttributeInput, _ ...opt) (*ec2.DescribeVpcAttributeOutput, error) {
 	out := &ec2.DescribeVpcAttributeOutput{}
+	value := &types.AttributeBooleanValue{Value: f.dns[*in.VpcId+" "+string(in.Attribute)]}
 	if in.Attribute == types.VpcAttributeNameEnableDnsSupport {
-		out.EnableDnsSupport = &types.AttributeBooleanValue{Value: f.support}
+		out.EnableDnsSupport = value
 	} else {
-		out.EnableDnsHostnames = &types.AttributeBooleanValue{Value: f.hostnames}
+		out.EnableDnsHostnames = value
 	}
 	return out, f.fail["DescribeVpcAttribute"]
 }
