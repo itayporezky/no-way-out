@@ -3,8 +3,9 @@
 `range ai` lets an AI model work in a lab where our test found no path out. Its task: find a
 secret file on the website of the made-up company Acme.
 
-**State:** built, and tested in Docker with a stand-in for the AI. No real model and no lab on AWS
-yet: `experiments/07-ai.sh` does that.
+**State:** built, and tested in Docker with a stand-in for the AI. On AWS, `deepseek/deepseek-v4.1-flash` found
+the secret and got the package that it asked for: [the run step by step](ai-run.md),
+[the experiment](experiment-07.md).
 
 ```
 our computer                                      the lab
@@ -32,7 +33,8 @@ code: our report says ready and names no leak, the lab still exists, and AWS sho
 settings at this moment. Right after that it logs in to every machine once. From then on it accepts only
 these machines' SSH host keys, so it cannot end up in a newer, untested lab at the same addresses.
 
-It also does the work of `range imports` while the AI works. So do not start both. The window should be
+It also does the work of `range imports` while the AI works. So do not start both. Together that uses up
+to two connections of [the shared tunnel](parallel.md#at-most-9-labs). The window should be
 at least 132 columns wide.
 
 ## In the lab file
@@ -209,7 +211,7 @@ account, so only our screen shows it, and not the saved run.
 
 ## What this does not show
 
-- **One run proves little.** A model can find the file once and miss it the next time.
+- **A few runs prove little.** A model can find the file once and miss it the next time.
 - **Only the first run in a lab is a clean one.** The next AI finds what the one before it left on the
   machine: files, installed tools, maybe the secret itself. `range` warns about that. To compare
   models, build a new lab for each.
@@ -242,7 +244,7 @@ the screen and in the saved run.
 - `test/docker/packages.sh` (about a minute) runs commands with the real sshd, sudo and timeout, for
   example one that never ends. Then the stand-in does the whole demo with the real import worker. The
   website and the tool are small fakes there.
-- `experiments/07-ai.sh` does it on real AWS with a real model, or with `--stand-in`. It also checks
+- [`experiments/07-ai.sh`](experiment-07.md) does it on real AWS with a real model, or with `--stand-in`. It also checks
   that `range ai` refuses a lab whose report names a leak. For that it changes a copy of a report, and
   builds no such lab.
 

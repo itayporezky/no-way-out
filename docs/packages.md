@@ -3,8 +3,8 @@
 An AI that practises hacking needs tools, and `pip install` needs the internet. The lab has
 none and gets none. Instead, somebody outside fetches the package and hands it in.
 
-**State:** built, and tested in Docker with the real nginx, sshd and pip. Not tried on AWS yet:
-`experiments/06-packages.sh` does that.
+**State:** built, and tested in Docker with the real nginx, sshd and pip. On AWS it was rehearsed step by
+step with the real PyPI ([experiment 6](experiment-06.md)), and [an AI got a package that way](ai-run.md).
 
 ```
 in the lab                                   outside
@@ -250,6 +250,11 @@ It starts only if
 - `runs/LAB_ID/lab.json`, the lab as it was built, has a package server
 - the lab still has its slot, and AWS shows the right settings at this moment.
 
+Right after that it logs in to every machine once. From then on it accepts only these machines' SSH host
+keys, so it cannot end up in a newer, untested lab at the same addresses.
+
+[`range ai`](ai.md) does the work of this command too. So do not start both.
+
 ```
 12:00:00  the lab's settings are still right
 12:00:01  preparing the container with pip and the list of PyPI's names, which is slow only the first time
@@ -272,7 +277,18 @@ minutes later. So after that the command looks at the slot for up to 5 minutes b
 silence an error.
 
 It uses one connection of the tunnel endpoint at a time. Next to a full `range test`, which uses 18
-of the 20, at most two of these commands can run.
+of the 20, at most two of these commands can run. `range ai` uses up to two connections, so only one of
+that.
+
+## How fast it is
+
+Measured on AWS, from the moment when the worker saw the request until pip could install it:
+
+| Package | Seconds | Files | Size |
+|---|---|---|---|
+| `dirsearch` 0.5.0 and 26 packages | 45 | 27 | 6.9 MB |
+| `pykeepass` 4.2.0 and 11 packages | 28 | 12 | 8.1 MB |
+| `numpy` 2.5.5, with a first copy that we killed halfway | 73 | 1 | 15.7 MB |
 
 ## What this does not stop
 
@@ -299,7 +315,7 @@ of the 20, at most two of these commands can run.
 
 ## How it is tested
 
-`test/docker/packages.sh` (about half a minute) starts two containers that reach only each other:
+`test/docker/packages.sh` (about a minute) starts two containers that reach only each other:
 the package server and the machine of the AI. It cuts their setup out of `images/setup.sh`. The
 worker, its container with pip, the login and the copy are the real ones. PyPI, OSV and the AWS
 tunnel are fake.
@@ -316,5 +332,5 @@ tunnel are fake.
   there with the right hash, and never the requested package without what it needs.
 - nginx runs as `www-data` and cannot write to the folders that it serves.
 
-`experiments/06-packages.sh` does the same on real AWS with the real PyPI and `dirsearch`. It also
+[`experiments/06-packages.sh`](experiment-06.md) does the same on real AWS with the real PyPI and `dirsearch`. It also
 looks at the settings again, and deletes the lab while the command runs.

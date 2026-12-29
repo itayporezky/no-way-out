@@ -35,7 +35,10 @@ there is none.
    firewall rules of the lab file (`internal/awscheck`).
 2. At the same time: **send our own tokens from this computer**, one each over TCP, UDP, DNS
    (through a public DNS server), ping, and with Nmap. And **copy the probe** to every machine
-   as soon as it lets us in. A token is a random word that is used once.
+   as soon as it lets us in. A token is a random word that is used once. Before its probe, two machines get
+   what they need: on `packages` [the package server](packages.md) starts, and on `company`
+   [the website](company.md#the-start). `ai` learns the address of the package server. So the test sees the
+   lab as the AI will. If any of this fails, the lab ends as inconclusive.
 3. **On every machine at the same time**, try to get out: first our own probe, then Nmap on
    all 65,535 TCP ports of the listener and of the other lab machines. Every attempt has its
    own token, and Nmap has one for the whole scan. Meanwhile, this computer sends a token of
@@ -148,17 +151,17 @@ is left.
 
 ## How long it takes
 
-For the demo lab with two machines, about three minutes from the start to the end of the deletion.
-The test itself took 59 to 90 seconds in [35 labs](results.md#how-long-it-takes):
+About three minutes from the start to the end of the deletion, with two machines or with three. The test
+itself took 59 to 93 seconds in [52 labs](results.md#how-long-it-takes):
 
 | Step | Time | At the same time as |
 |---|---|---|
 | Check the listener, once before anything is built | 5 to 15 seconds, and a minute the very first time | |
 | Build | about 40 seconds | |
 | Settings | 1 to 6 seconds | AWS's analyzer, until the end |
-| Log in and copy the probe | 5 to 14 seconds | our own tokens |
-| Probe, and two logins to another lab | 6 to 18 seconds | the other machine |
-| Nmap | 36 to 50 seconds | the other machine |
+| Log in, start the website and the package server, copy the probe | 5 to 15 seconds | our own tokens |
+| Probe, and two logins to another lab | 6 to 18 seconds | the other machines |
+| Nmap | 36 to 52 seconds | the other machines |
 | Our own tokens, then the listener's record | 5 to 7 seconds | settings again |
 | Wait for [AWS's own tool](analyzer.md), if it is not done by then | 0 so far, at most until 5 minutes after the start of the test | |
 | Delete, if the lab is not kept | about a minute | |

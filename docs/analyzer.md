@@ -39,22 +39,22 @@ AWS charges [$0.002 for each network interface](https://aws.amazon.com/vpc/prici
 
 | Network interfaces | Number |
 |---|---|
-| each demo lab that exists at that moment: two machines | 2, so 18 with nine labs |
+| each lab that exists at that moment: one for each machine | 3 for the demo lab, so 18 with six labs |
 | the tunnel endpoint that all labs share | 1 |
 | the listener, also when it is off, and its tunnel endpoint | 2 |
 
-The report shows the number that AWS analysed: 5 for a lab alone, and 19 or 21 for the 17 labs that
-ran nine at a time. So one analysis costs 1 to 4 cents, and those 17 labs 68 cents (calculated from
+The report shows the number that AWS analysed: 6 for the demo lab alone, and 16 to 21 for the 17 labs that
+ran six at a time. So one analysis costs 1 to 4 cents, and those 17 labs 68 cents (calculated from
 the price). For a test lab that lives three minutes, that is most of the cost.
 
-It costs no extra time: in all 35 [published labs](results.md) AWS had answered before our own tests
+It costs no extra time: in all 52 [published labs](results.md) AWS had answered before our own tests
 ended. If it is slower, the test waits for it, up to 5 minutes after the start, and the report has
 this wait as a step of its own.
 
 **Many labs at once** ask at the same time. AWS allows
 [25 analyses at once](https://docs.aws.amazon.com/vpc/latest/network-access-analyzer/network-access-analyzer-limits.html),
 and `range` runs at most 9 labs. Networks of other labs come and go during an analysis. That made
-none of the 35 fail.
+none of the 52 fail.
 
 ## Why not Reachability Analyzer?
 

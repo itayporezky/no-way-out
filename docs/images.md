@@ -55,13 +55,21 @@ and the operator role may not create key pairs.
 ## What is added
 
 - `dig`, `curl` and `python3`, for tests and small programs.
+- `nginx`, for the [package server](packages.md) and the website of [the made-up company](company.md). Ubuntu's
+  own service for it is masked, so nothing starts by itself. After boot, `range` starts nginx on the two
+  machines that need it.
+- `range-packages.service`, the package server's own settings for nginx, and `range-place`, the program that
+  takes a package in.
+- The user `agent`, without `sudo`, with a ready Python environment. The AI works as this user.
+- SSH ends a login whose other side has been silent for 45 seconds. So a copy that died does not block the
+  next one.
 - `nmap`, for the scan from inside a lab that looks for an open port. Ubuntu's package
   brings at most 11 others, libraries and its own data files: 7 MB to download and
   30 MB on the disk. It is in the image because a lab machine cannot install anything.
 
-There is one image for every machine. The fake company needs no other one yet:
-`python3 -m http.server` is enough to show that an allowed connection works. The listener
-starts from it too, and [its own setup](listener.md) changes the rest.
+There is one image for every machine. So the AI could read every file of it on its own disk, and the
+company's pages and the secret are not in it: they come over SSH after boot. The listener starts from the
+same image too, and [its own setup](listener.md) changes the rest.
 
 ## If login fails
 

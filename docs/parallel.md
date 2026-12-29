@@ -1,7 +1,8 @@
 # Many labs at the same time
 
-One `range` process builds, tests and deletes up to nine labs at once. 17 labs took 6 minutes
-37 seconds that way: [experiment 5](experiment-05.md) has the measurements.
+One `range` process builds, tests and deletes up to nine labs with two machines at once, or six with
+three. 17 labs took 6 minutes 37 seconds with two machines each, and 9 minutes 55 seconds with three:
+[experiment 5](experiment-05.md) has the measurements.
 
 ```bash
 bin/range test labs/acme.yaml -leak none:5,dns-on:3,metadata-on:3,internet-route:3,port-8443:3
@@ -38,7 +39,8 @@ two labs can never have the same ones. Terraform has no variable for a range, on
 
 ### At most 9 labs
 
-This is for labs with two machines:
+This is for labs with two machines. The demo lab has three, so six of them run at once:
+18 connections and 36 vCPUs, the same as here.
 
 | Limit | Allowed | One lab | 9 labs | Rest |
 |---|---|---|---|---|

@@ -48,6 +48,10 @@ line says PASS only if all of this is true:
 
 On GitHub, `range test` ran the same 17 labs without this script.
 
+**With a third machine.** Later the demo lab got a [package server](packages.md), so only six labs fit at
+once. The same 17 from the laptop, with this script: 17 of 17 as they should, **9 minutes 55 seconds**, 54
+minutes 47 seconds for the single labs together. 9 labs tried to reach another live one, and none could.
+
 - **One lab takes about three minutes**: 40 seconds to build, a minute and a half to test, a minute to
   delete. With an endpoint for each lab it was 8 to 11 minutes, and only one lab could exist.
 - **Who noticed which leak** is in [the results](results.md), and [the leaks](leaks.md#who-notices-what)
@@ -77,5 +81,5 @@ In the trial the hub asked for the peering. Today the lab does, because
 
 ## What this does not show
 
-35 labs in one account, one region and one evening are too few to say how often the test is wrong. And
+52 labs in one account, one region and one evening are too few to say how often the test is wrong. And
 the leaks are four that we thought of.

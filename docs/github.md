@@ -5,7 +5,7 @@ hand, on `main` only.
 
 | Workflow | What it does |
 |---|---|
-| `lab` | builds labs, tests and deletes them. `all` does that with 17 labs, up to nine at the same time: 5 normal ones and 3 of each leak |
+| `lab` | builds labs, tests and deletes them. `all` does that with 17 labs, six at the same time: 5 normal ones and 3 of each leak |
 | `nuke` | deletes everything of ours that `range nuke yes` deletes, then runs `range audit` |
 
 ## How the login works
@@ -75,7 +75,8 @@ connections. Only one process can count them. It also saves the setup 16 times.
 with the AWS provider. So nine labs need about 7 GB when they are all built at the same moment.
 [A runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) has 16 GB
 for a public repository and 8 GB for a private one. The workflow looks, and takes 9 or 6. This
-repository is private so far, so it was 6: [17 labs in 8 minutes 27 seconds](experiment-05.md#result).
+repository is private so far, so it was 6. With the demo lab's three machines, `range` itself never takes
+more than 6. When it still had two: [17 labs in 8 minutes 27 seconds](experiment-05.md#result).
 
 **A red job** means that at least one lab did not end as it should: a normal lab that was not
 "no path found", or a leak that was not noticed for the right reason. The others go on, and the
