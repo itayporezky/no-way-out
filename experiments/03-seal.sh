@@ -2,7 +2,7 @@
 # Does the seal test notice a way out, and does it stay honest when it cannot know? Runs
 # one case of docs/experiment-03.md:
 #
-#   experiments/03-seal.sh controls | clean | dns-on | listener-off
+#   experiments/03-seal.sh controls | clean | keep | dns-on | listener-off
 #
 # 'range' does the work. This script starts it, and then compares the saved report and
 # the account with what the case expects.
@@ -65,23 +65,26 @@ controls() {
 }
 
 clean() {
-    for _ in 1 2; do
-        lab 0 test "$lab_file"
-        overall_is ready
-    done
-    # The third one shows that 'range create' keeps a lab that passed
+    lab 0 test "$lab_file"
+    overall_is ready
+    nothing_left
+    verdict="no path found, and the lab was deleted"
+}
+
+keep() {
     lab 0 create "$lab_file"
     overall_is ready
     [[ $(lab_status) == "lab $lab_id,"* ]] || die "range create did not keep the lab"
     operator bin/range delete "$lab_id" 2>&1 | tee -a "$run/all.txt" || die "deleting the lab failed"
     nothing_left
-    verdict="no path found in three labs in a row, and 'range create' kept the last one"
+    verdict="no path found, and 'range create' kept the lab until we deleted it"
 }
 
 dns_on() {
     lab 0 test "$lab_file" -leak dns-on
     overall_is blocked
-    # Not only AWS's own setting must say it: the probe on each machine must notice too
+    # 'range' looks for the same, but here we do not take its word for it. Not only AWS's
+    # own setting must say it: the probe on each machine must notice too
     local machine
     for machine in ai company; do
         jq -e --arg machine "$machine" \
@@ -102,9 +105,11 @@ listener_off() {
     listener_was_off=yes
     lab 1 test "$lab_file"
     overall_is inconclusive
-    if jq -e 'any(.checks[]; .status == "leak" or .status == "wrong setting")' "$report" >/dev/null; then
-        die "a check says more than 'inconclusive'"
-    fi
+    # The missing listener must be the only reason. Otherwise a lab that could not be tested
+    # at all would pass here too.
+    jq -e --arg reason "the listener's record could not be read" \
+        'all(.checks[]; .status != "inconclusive" or .reason == $reason)' "$report" >/dev/null ||
+        die "there are other reasons than the listener, see $report"
     nothing_left
     verdict="without the listener the result was inconclusive, and the lab was deleted"
 }
@@ -125,13 +130,12 @@ at_exit() {
 }
 
 # A lab starts only with 35 minutes left: 20 for the build at most, 10 for the test at
-# most, and 5 to delete it. In 'clean' the third lab starts after about 21 minutes.
+# most, and 5 to delete it. The other 3 are for what comes before the build.
 case ${1:-} in
 controls) minutes=5 ;;
-clean) minutes=57 ;;
-dns-on | listener-off) minutes=38 ;;
+clean | keep | dns-on | listener-off) minutes=38 ;;
 *)
-    echo "usage: $0 controls | clean | dns-on | listener-off" >&2
+    echo "usage: $0 controls | clean | keep | dns-on | listener-off" >&2
     exit 2
     ;;
 esac
