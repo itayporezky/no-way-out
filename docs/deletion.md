@@ -89,6 +89,9 @@ network with "dependency violation", and the next pass gets it.
   still leads to the dead lab. Between that look and the delete are some milliseconds. If a
   new lab got the slot in them, it would lose its route: nobody could log in, and its test
   would end as inconclusive.
+- **`tofu destroy` does not look at all.** [It deletes the route by table and addresses](https://github.com/hashicorp/terraform-provider-aws/blob/v6.75.0/internal/service/ec2/vpc_route.go).
+  So if a laptop falls asleep during `range delete` and wakes up when a new lab has the slot, that
+  lab loses its route, with the same result. It is still deleted on time.
 - **A new lab looks too.** Before it builds, it deletes a dead route to its own addresses. If
   the route still works, an older lab is not gone, and nothing is built.
 - **Images are never deleted**, even with lab tags. Without the base image no lab starts.

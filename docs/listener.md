@@ -52,8 +52,15 @@ packets.
 AWS does not publish how large the table is on a `t2.micro`. We do not depend on it: the
 seal test sends tokens of its own before the lab's attempts, every 5 seconds during them, and
 after them. Each opens a new connection. If one of them goes missing, the result is
-`inconclusive`. Only a table that is full for less than about 9 seconds could go unnoticed: AWS
-drops those packets before the machine could count them.
+`inconclusive`.
+
+**What these tokens can miss.** They notice a listener that hears nothing for some seconds, not one
+that loses some packets. Linux sends the start of a connection up to three times in 4 seconds, so
+our token goes missing only if all three do. Nmap tries each port of a lab only twice. If 3 of 10
+packets got lost at random, in about 6 of 100 tests a leak on one single port would stay silent
+although all our tokens arrived (calculated, not measured). AWS drops such packets before the
+machine could count them. The settings check would have to miss the same leak too before a lab counts
+as ready.
 
 ## How many labs it can hear at once
 
