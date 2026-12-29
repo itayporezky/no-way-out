@@ -33,7 +33,7 @@ login to the builder.
 | Why not read the console for that? | AWS only posts it around starts and stops, or on request on newer machines. We use it to notice a failure early |
 | Why does the builder stop, not terminate? | Terminating deletes the disk before it can be copied |
 | What if the script is interrupted? | It deletes everything with this run's `build` tag, then lists what is left and fails if there is anything |
-| What if the laptop dies? | The builder switches itself off after 60 minutes. The stopped machine and its network must be deleted by hand: find them by the tag `layer=image` |
+| What if the laptop dies? | The builder switches itself off after 60 minutes. The hourly check reports the stopped machine and its network. `range nuke yes` deletes them, together with every lab and image |
 
 Packer is not used because it logs in to its builder with a temporary key pair,
 and the operator role may not create key pairs.

@@ -26,7 +26,8 @@ import (
 func Unexpected(ours, others, baseline []sweep.Resource, activeLab string) []sweep.Resource {
 	var unexpected []sweep.Resource
 	for _, resource := range ours {
-		inActiveLab := activeLab != "" && resource.LabID == activeLab
+		// Without the layer tag, the timer would not delete it
+		inActiveLab := activeLab != "" && resource.LabID == activeLab && resource.Layer == "lab"
 		if !inActiveLab && !baseImage(resource) {
 			unexpected = append(unexpected, resource)
 		}

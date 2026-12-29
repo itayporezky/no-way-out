@@ -179,7 +179,7 @@ func runAudit(ctx context.Context, save bool) error {
 
 func show(resources []sweep.Resource) {
 	for _, r := range resources {
-		owner := "none of our tags"
+		owner := "without our layer tag"
 		if r.Layer != "" {
 			owner = "layer " + r.Layer
 		}

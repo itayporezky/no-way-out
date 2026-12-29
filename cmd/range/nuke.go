@@ -15,14 +15,14 @@ import (
 	"github.com/itayporezky/no-way-out/internal/sweep"
 )
 
-// nuke deletes all labs and images of this project without OpenTofu. It leaves the
+// nuke deletes all labs, image builds and images of this project without OpenTofu. It leaves the
 // timers alone: they find nothing, or finish what this could not.
 func nuke(ctx context.Context, yes bool) error {
 	s, err := openSession(ctx, yes)
 	if err != nil {
 		return err
 	}
-	ours, err := sweep.ListProject(ctx, s.ec2)
+	ours, err := s.labsAndImages(ctx)
 	if err != nil {
 		return err
 	}
@@ -59,20 +59,31 @@ func nuke(ctx context.Context, yes bool) error {
 		runner := lifecycle.Runner{Steps: steps{session: s}, Log: log}
 		failed = append(failed, runner.Delete(ctx, lifecycle.Lab{ID: labID}, false))
 	}
+
+	log("deleting what image builds left behind")
+	failed = append(failed, lifecycle.Runner{Log: log}.Repeat(func() ([]sweep.Resource, error) {
+		return sweep.DeleteImageBuild(ctx, s.ec2)
+	}))
 	failed = append(failed, s.deleteImages(ctx, ours))
 
-	left, err := sweep.ListProject(ctx, s.ec2)
+	left, err := s.labsAndImages(ctx)
 	if err != nil {
 		return errors.Join(append(failed, err)...)
 	}
 	if len(left) > 0 {
 		fmt.Println("still there:")
 		show(left)
-		failed = append(failed, fmt.Errorf("%d things are left. Machines need a minute to go, so try again", len(left)))
+		failed = append(failed, fmt.Errorf("%d things are left. Try once more, then delete them by hand", len(left)))
 	} else {
 		log("nothing of ours is left in the layers lab and image")
 	}
 	return errors.Join(failed...)
+}
+
+// labsAndImages leaves out other layers, which are not nuke's to delete.
+func (s *session) labsAndImages(ctx context.Context) ([]sweep.Resource, error) {
+	ours, err := sweep.ListProject(ctx, s.ec2)
+	return slices.DeleteFunc(ours, func(r sweep.Resource) bool { return r.Layer != "lab" && r.Layer != "image" }), err
 }
 
 func (s *session) deleteImages(ctx context.Context, ours []sweep.Resource) error {
@@ -85,7 +96,7 @@ func (s *session) deleteImages(ctx context.Context, ours []sweep.Resource) error
 		failed = append(failed, err)
 	}
 	// Look again: what is left now has lost its image, maybe in an earlier try
-	rest, err := sweep.ListProject(ctx, s.ec2)
+	rest, err := s.labsAndImages(ctx)
 	failed = append(failed, err)
 	for _, id := range ids(rest, "snapshot") {
 		log("deleting snapshot %s", id)

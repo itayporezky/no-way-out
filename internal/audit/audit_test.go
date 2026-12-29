@@ -22,6 +22,7 @@ func TestUnexpected(t *testing.T) {
 	image := sweep.Resource{Type: "image", ID: "ami-1", Layer: "image"}
 	snapshot := sweep.Resource{Type: "snapshot", ID: "snap-1", Layer: "image"}
 	builder := sweep.Resource{Type: "instance", ID: "i-builder", Layer: "image"}
+	noLayer := sweep.Resource{Type: "volume", ID: "vol-1", LabID: "a"}
 	noLabID := sweep.Resource{Type: "subnet", ID: "subnet-1", Layer: "lab"}
 
 	tests := []struct {
@@ -36,6 +37,7 @@ func TestUnexpected(t *testing.T) {
 		{"the same lab after its time", []sweep.Resource{labVPC}, nil, "", []sweep.Resource{labVPC}},
 		{"an older lab next to the active one", []sweep.Resource{labVPC}, nil, "b", []sweep.Resource{labVPC}},
 		{"a lab thing without a lab ID, and no lab", []sweep.Resource{noLabID}, nil, "", []sweep.Resource{noLabID}},
+		{"our tags without a layer", []sweep.Resource{labVPC, noLayer}, nil, "a", []sweep.Resource{noLayer}},
 		{"a forgotten image build", []sweep.Resource{image, builder}, nil, "a", []sweep.Resource{builder}},
 	}
 	for _, test := range tests {
