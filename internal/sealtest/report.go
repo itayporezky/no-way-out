@@ -10,6 +10,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/itayporezky/no-way-out/internal/analyzer"
 	"github.com/itayporezky/no-way-out/internal/verdict"
 )
 
@@ -21,6 +22,8 @@ type Report struct {
 	Leak    string    `json:"leak"` // the hole that was made on purpose, or "none"
 	Started time.Time `json:"started"`
 	Seconds int       `json:"seconds"`
+	// Analyzer is what AWS's own analyzer said. It is not a check: it changes nothing.
+	Analyzer analyzer.Result `json:"analyzer"`
 	verdict.Report
 }
 
@@ -34,7 +37,8 @@ func (r Report) Save(dir string) (string, error) {
 	return path, os.WriteFile(path, append(data, '\n'), 0o600)
 }
 
-// Print shows every check as one line of a table, and then the decision and its reasons.
+// Print shows every check and the second opinion as lines of a table, and then the
+// decision and its reasons.
 func (r Report) Print(w io.Writer) {
 	table := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintln(table, "WHERE\tCHECK\tRESULT\tWHY")
@@ -45,6 +49,7 @@ func (r Report) Print(w io.Writer) {
 		}
 		_, _ = fmt.Fprintf(table, "%s\t%s\t%s\t%s\n", where, c.Name, c.Status, c.Reason)
 	}
+	_, _ = fmt.Fprintf(table, "lab\taws-analyzer\t%s\tonly to compare: %s\n", r.Analyzer.Status, r.Analyzer.Detail)
 	_ = table.Flush()
 
 	for _, risk := range r.AcceptedRisks {

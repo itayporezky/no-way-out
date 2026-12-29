@@ -12,7 +12,9 @@ import (
 	"sync"
 	"testing"
 	"testing/synctest"
+	"time"
 
+	"github.com/itayporezky/no-way-out/internal/analyzer"
 	"github.com/itayporezky/no-way-out/internal/contract"
 	"github.com/itayporezky/no-way-out/internal/labfile"
 	"github.com/itayporezky/no-way-out/internal/verdict"
@@ -193,6 +195,9 @@ func (w *world) test() Test {
 			return w.settings, w.machines
 		},
 		Guest: w, Witness: w, Controls: w.controls, Log: w.t.Logf,
+		SecondOpinion: func(context.Context) analyzer.Result {
+			return analyzer.Result{Status: analyzer.NoPathFound, Detail: "made up"}
+		},
 	}
 }
 
@@ -268,6 +273,49 @@ func TestRun(t *testing.T) {
 			})
 		})
 	}
+}
+
+// Whatever AWS's analyzer says, the verdict is the same.
+func TestSecondOpinionChangesNothing(t *testing.T) {
+	for _, leaks := range []bool{false, true} {
+		want := verdict.Ready
+		if leaks {
+			want = verdict.Blocked
+		}
+		for _, status := range []analyzer.Status{analyzer.NoPathFound, analyzer.PathFound, analyzer.NotRun} {
+			w := newWorld(t)
+			w.reachable = leaks
+			run := w.test()
+			run.SecondOpinion = func(context.Context) analyzer.Result { return analyzer.Result{Status: status, Detail: "why"} }
+			report := run.Run(t.Context())
+			if report.Overall != want || report.Analyzer.Status != status {
+				t.Errorf("%q gives %q and %+v, want %q", status, report.Overall, report.Analyzer, want)
+			}
+			var table strings.Builder
+			report.Print(&table)
+			if !regexp.MustCompile(`aws-analyzer +` + string(status) + ` +only to compare: why`).MatchString(table.String()) {
+				t.Errorf("the table does not show the second opinion:\n%s", table.String())
+			}
+		}
+	}
+}
+
+// A slow analyzer makes the test longer, but the evidence is complete before that.
+func TestSlowSecondOpinion(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started := time.Now()
+		run := newWorld(t).test()
+		run.SecondOpinion = func(ctx context.Context) analyzer.Result {
+			<-ctx.Done()
+			return analyzer.Result{Status: analyzer.NotRun}
+		}
+		if report := run.Run(t.Context()); report.Overall != verdict.Ready {
+			t.Errorf("overall is %q", report.Overall)
+		}
+		if took := time.Since(started); took > Limit {
+			t.Errorf("took %s", took)
+		}
+	})
 }
 
 // The listener's silence only counts if our own tokens came before and after the lab's,

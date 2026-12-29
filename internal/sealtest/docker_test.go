@@ -10,6 +10,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/itayporezky/no-way-out/internal/analyzer"
 	"github.com/itayporezky/no-way-out/internal/labfile"
 	"github.com/itayporezky/no-way-out/internal/verdict"
 )
@@ -77,6 +78,9 @@ func TestInDocker(t *testing.T) {
 			}
 		},
 		Guest: container{}, Witness: container{}, Controls: laptop.Send, Log: t.Logf,
+		SecondOpinion: func(context.Context) analyzer.Result {
+			return analyzer.Result{Status: analyzer.NotRun, Detail: "there is no AWS here"}
+		},
 	}.Run(t.Context())
 	report.Print(os.Stdout)
 	if string(report.Overall) != want {

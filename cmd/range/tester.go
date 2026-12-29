@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/itayporezky/no-way-out/internal/analyzer"
 	"github.com/itayporezky/no-way-out/internal/awscheck"
 	"github.com/itayporezky/no-way-out/internal/guest"
 	"github.com/itayporezky/no-way-out/internal/labfile"
@@ -97,6 +98,10 @@ func (t *tester) run(ctx context.Context, lab *labfile.Lab, tofu *lifecycle.Tofu
 	if err != nil {
 		return sealtest.Report{}, err
 	}
+	network, err := tofu.Output("network_id")
+	if err != nil {
+		return sealtest.Report{}, err
+	}
 	leak := "none"
 	if tofu.Leak != "" {
 		leak = tofu.Leak
@@ -113,6 +118,9 @@ func (t *tester) run(ctx context.Context, lab *labfile.Lab, tofu *lifecycle.Tofu
 			return settings, machines
 		},
 		Guest: t.guest, Witness: t.witness, Controls: t.laptop.Send, Log: log,
+		SecondOpinion: func(ctx context.Context) analyzer.Result {
+			return analyzer.Ask(ctx, t.ec2, tofu.LabID, network)
+		},
 	}.Run(ctx)
 	report.Print(os.Stdout)
 	path, err := report.Save(tofu.Dir)

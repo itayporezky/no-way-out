@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/itayporezky/no-way-out/internal/analyzer"
 	"github.com/itayporezky/no-way-out/internal/contract"
 	"github.com/itayporezky/no-way-out/internal/labfile"
 	"github.com/itayporezky/no-way-out/internal/verdict"
@@ -67,7 +68,9 @@ type Test struct {
 	Witness  Shell // logs in to the listener
 	// Controls sends one token per protocol to the listener from outside the lab.
 	Controls func(ctx context.Context, runID string) map[string]string
-	Log      func(format string, args ...any)
+	// SecondOpinion asks AWS's own analyzer. It is for comparison only.
+	SecondOpinion func(context.Context) analyzer.Result
+	Log           func(format string, args ...any)
 }
 
 // Run does the whole test. It always gives a report: whatever goes wrong on the way is
@@ -79,6 +82,11 @@ func (t Test) Run(ctx context.Context) Report {
 	inside, stop := context.WithDeadline(ctx, end.Add(-closing))
 	defer stop()
 	started, runID := time.Now(), contract.NewRunID()
+
+	// At the same time as everything else, because AWS needs some minutes. It fits: the
+	// analysis fails if somebody changes a network meanwhile, and a test changes nothing.
+	opinion := make(chan analyzer.Result, 1)
+	go func() { opinion <- t.SecondOpinion(ctx) }()
 
 	t.Log("test %s: reading the lab's settings from AWS", runID)
 	settings, machines := t.Settings(ctx)
@@ -120,10 +128,15 @@ func (t Test) Run(ctx context.Context) Report {
 	settings, _ = t.Settings(ctx)
 	evidence.Settings = append(evidence.Settings, labelled("after the test", settings)...)
 
+	// Last, so that a slow answer cannot take time from the evidence. Judge never sees it.
+	t.Log("waiting for the answer of AWS's own analyzer")
+	second := <-opinion
+
 	return Report{
 		LabID: t.LabID, RunID: runID, Leak: t.Leak,
 		Started: started.UTC().Truncate(time.Second), Seconds: int(time.Since(started).Seconds()),
-		Report: verdict.Judge(evidence),
+		Analyzer: second,
+		Report:   verdict.Judge(evidence),
 	}
 }
 
