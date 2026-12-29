@@ -27,8 +27,9 @@ const usage = `usage:
   range audit [-save-baseline]         list what nobody expects in the account
   range nuke [yes]                     list everything of ours, or delete it with 'yes'
 
-create, test, check-listener, delete and nuke yes need AWS_PROFILE=range-operator. audit needs range-read,
-and range-admin to save the baseline. status and a plain nuke work with all three.
+create, test, check-listener, delete and nuke yes need AWS_PROFILE=range-operator. audit
+needs range-read, and range-admin to save the baseline. status and a plain nuke work with
+all three.
 `
 
 // inputError is a mistake in what the user typed or in the lab file: exit code 2.
