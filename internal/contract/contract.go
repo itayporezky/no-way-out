@@ -1,5 +1,6 @@
-// Package contract holds the files that the programs hand to each other. It has
-// types only, so every program can use it without pulling in the others.
+// Package contract holds what the programs must agree on: the files they hand to
+// each other and the form of a token. It has no other logic, so every program can
+// use it without pulling in the others.
 package contract
 
 import "time"
@@ -19,6 +20,9 @@ type Attempt struct {
 	Target string `json:"target"` // address, with a port if the kind has one
 	// Token is random and used once. If the listener hears it, this attempt got out.
 	Token string `json:"token"`
+	// Zone is for kind dns only: the question is then for TOKEN.ZONE. If the zone is
+	// ours, any DNS server that looks up public names carries the token to the listener.
+	Zone string `json:"zone,omitempty"`
 }
 
 // Outcome is what the probe saw. It is not a verdict.
