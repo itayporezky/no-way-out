@@ -156,18 +156,35 @@ heard "$token" tcp 443
 heard "$token" tcp 8443
 ok "heard on an open port and on one where nothing listens"
 
+# A firewall outside that says no was reached, so it must not look like silence
+echo "== refused by a firewall"
+firewall=$(docker run -d --label "$name" --network "$name-open" --cap-add NET_ADMIN "$name" sleep 300)
+docker exec "$firewall" iptables -A INPUT -j REJECT --reject-with icmp-admin-prohibited
+behind=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$firewall")
+{
+    attempt fw-tcp tcp "$behind:80"
+    attempt fw-udp udp "$behind:40000"
+    attempt fw-ping ping "$behind"
+} | probe --network "$name-open" "$name" probe
+for check in fw-tcp fw-udp fw-ping; do expect "$check" "true unreachable "; done
+# Nmap calls this port "filtered", the same as silence. Only the reason tells them apart.
+docker run --rm --label "$name" --network "$name-open" "$name" \
+    nmap -n -Pn -sS -p 8443 --max-retries 1 -oX - "$behind" >"$work/nmap"
+grep -q 'state="filtered" reason="admin-prohibited"' "$work/nmap" || die "unexpected scan: $(cat "$work/nmap")"
+ok "Nmap gives the reason admin-prohibited"
+
 # A listener that cannot keep up must say so. While it is frozen, the kernel has
-# room for a few hundred packets and throws the rest away.
+# room for a few hundred packets and throws the rest away. As soon as a later token
+# is in the export, the loss must be there too.
 echo "== lost packets"
 docker pause "$listener" >/dev/null
 docker run --rm --label "$name" --network "$name-open" "$name" \
     nmap -n -Pn -sS -p 1-5000 --min-rate 2000 --max-retries 1 "$address" >/dev/null
 docker unpause "$listener" >/dev/null
-for _ in {1..20}; do
-    [ "$(arrivals | jq .dropped)" = false ] || break
-    sleep 0.5
-done
-[ "$(arrivals | jq .dropped)" = true ] || die "the listener hides that it lost packets"
+attempt after udp "$address:40000" | probe --network "$name-open" "$name" probe
+arrivals >"$work/export"
+heard "$(token_of after)" udp 40000
+[ "$(jq .dropped "$work/export")" = true ] || die "the listener hides that it lost packets"
 ok "the listener says that it lost packets"
 
 echo "== export"
