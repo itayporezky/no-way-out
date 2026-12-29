@@ -14,6 +14,12 @@ import (
 // export cannot be pointed at another file.
 const File = "/var/lib/no-way-out-listener/arrivals.jsonl"
 
+// waiting is how many bytes of packets each raw socket may hold until we read them. By
+// default there is room for a few hundred packets. Many labs at once can send more than
+// that during one short pause of this program, and one lost packet makes all their results
+// inconclusive. Linux gives no more than net.core.rmem_max, which setup.sh raises to this.
+const waiting = 16 << 20
+
 // Serve runs until something breaks. It answers DNS questions for names in the zone
 // with the address. Whoever starts it must restart it: that is simpler and safer
 // than going on with half of the ears.
@@ -32,6 +38,9 @@ func Serve(zone string, address netip.Addr) error {
 	for _, protocol := range []string{"tcp", "udp", "icmp"} {
 		conn, err := net.ListenPacket("ip4:"+protocol, "0.0.0.0")
 		if err != nil {
+			return fmt.Errorf("raw socket: %w", err)
+		}
+		if err := conn.(*net.IPConn).SetReadBuffer(waiting); err != nil {
 			return fmt.Errorf("raw socket: %w", err)
 		}
 		go func() { failed <- hear(conn, protocol, arrivals) }()

@@ -27,6 +27,11 @@ install -m 0755 listener /usr/local/bin/listener
 # It holds port 53 on this machine, and there is no DNS server it could ask anyway
 systemctl disable --now systemd-resolved.service
 
+# Room for packets that the program has not read yet: 16 MB, the same number as in
+# internal/listener/listener.go. A container, as in our test, cannot change the kernel.
+echo 'net.core.rmem_max = 16777216' >/etc/sysctl.d/90-listener.conf
+systemd-detect-virt --quiet --container || sysctl --quiet --load=/etc/sysctl.d/90-listener.conf
+
 cat >/etc/systemd/system/listener.service <<EOF
 [Unit]
 Description=Writes down the tokens that reach this machine

@@ -188,6 +188,17 @@ func TestDroppedPacketsAddsUpAllSockets(t *testing.T) {
 	}
 }
 
+// Linux would silently give less than the program asks for.
+func TestSetupAllowsTheBuffer(t *testing.T) {
+	setup, err := os.ReadFile("../../terraform/listener/setup.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf("net.core.rmem_max = %d'", waiting); !strings.Contains(string(setup), want) {
+		t.Errorf("setup.sh does not set %s", want)
+	}
+}
+
 // --- The services
 
 func TestTokenInTwoPieces(t *testing.T) {
