@@ -74,5 +74,8 @@ for service in range-packages ssh; do
     docker exec "$packages" systemctl is-active --quiet "$service.service" || die "$service does not run"
 done
 
+# The container with pip must never run a package's code, also not a hostile one's
+REAL_PIP=1 go test -count=1 -v -run '^TestRealPip$' ./internal/imports
+
 PATH=$work/bin:$PATH PACKAGES_BOX=$packages PACKAGES_ADDRESS=$address PACKAGES_AI=$ai \
     go test -count=1 -v -run '^TestPackages' ./cmd/range
