@@ -16,4 +16,6 @@ Work in progress. What has been tested on AWS so far:
 
 Written, but not tested on AWS yet:
 
+- [The seal test](docs/seal-test.md): it tries to get out of every new lab, and a lab that
+  fails is deleted.
 - [The listener](docs/listener.md): the witness outside, which hears what gets out of a lab.
