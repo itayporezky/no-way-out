@@ -1,6 +1,7 @@
 #!/bin/bash
 # Runs images/build.sh against a fake aws command, to prove that it cleans up
-# after success, failure and Ctrl-C. Needs no AWS login and takes a few seconds.
+# after success, failure and Ctrl-C. Then tests a program that images/setup.sh installs.
+# Needs no AWS login and takes a few seconds.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -55,3 +56,5 @@ expect "vpc stays" 1 "ami-1 snap-1 vpc-1"
 grep -q "STILL THERE.*vpc-1" "$work/err"
 expect "expired" 1 "i-1 igw-1 rtb-1 sg-1 subnet-1 vpc-1"
 grep -q "STILL THERE.*unknown" "$work/err"
+
+./place_test.py

@@ -37,7 +37,16 @@ case $call in
 "ec2 create-subnet") add subnets subnet-1 ;;
 "ec2 create-route-table") add route-tables rtb-1 ;;
 "ec2 create-security-group") add security-groups sg-1 ;;
-"ec2 run-instances") add instances i-1 ;;
+"ec2 run-instances")
+    # https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/user-data.html
+    data=${all#*--user-data } data=${data%% --tag-specifications*}
+    size=$(wc -c <<<"$data")
+    if [ "$size" -gt 16384 ]; then
+        echo "user data is limited to 16384 bytes, not $size" >&2
+        exit 254
+    fi
+    add instances i-1
+    ;;
 "ec2 create-image")
     add snapshots snap-1 >/dev/null
     add images ami-1
