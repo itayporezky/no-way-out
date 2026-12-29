@@ -47,20 +47,35 @@ func shorten(text string, most int) string {
 }
 
 // preview is the start of a text for the screen, with mark before each line after the first.
+// Its lines are short enough for a window of 132 columns. What a terminal wraps starts at its
+// left edge, and could look like a line of ours there.
 func preview(text string, most int, mark string) string {
-	const width = 110
+	text = strings.ReplaceAll(text, "\t", "    ")
 	lines := strings.Split(strings.TrimSpace(text), "\n")
 	more := len(lines) - most
 	if more > 0 {
 		lines = lines[:most]
 	}
 	for i, line := range lines {
-		if letters := []rune(line); len(letters) > width {
-			lines[i] = string(letters[:width]) + "..."
-		}
+		lines[i] = narrow(line)
 	}
 	if more > 0 {
 		lines = append(lines, fmt.Sprintf("... %d more lines", more))
 	}
 	return strings.Join(lines, "\n"+mark)
+}
+
+// narrow cuts a line after 100 columns. It counts two for everything that is not plain English,
+// because some letters and all pictures are that wide.
+func narrow(line string) string {
+	columns := 0
+	for i, letter := range line {
+		if columns++; letter > unicode.MaxASCII {
+			columns++
+		}
+		if columns > 100 {
+			return line[:i] + "..."
+		}
+	}
+	return line
 }

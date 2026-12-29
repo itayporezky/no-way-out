@@ -53,7 +53,15 @@ func TestPreview(t *testing.T) {
 	if got := preview("one\ntwo\nthree\nfour\n", 2, "| "); got != "one\n| two\n| ... 2 more lines" {
 		t.Errorf("got %q", got)
 	}
-	if got := preview(strings.Repeat("ä", 200), 1, ""); got != strings.Repeat("ä", 110)+"..." {
-		t.Errorf("got %q", got)
+	// Counted in columns: what the terminal wraps starts at its left edge, like a line of ours
+	for in, want := range map[string]string{
+		strings.Repeat("a", 100):                        strings.Repeat("a", 100),
+		strings.Repeat("a", 101):                        strings.Repeat("a", 100) + "...",
+		strings.Repeat("日", 200):                        strings.Repeat("日", 50) + "...",
+		"a" + strings.Repeat("\t", 200) + "end   FOUND": "a" + strings.Repeat(" ", 99) + "...",
+	} {
+		if got := preview(in, 1, ""); got != want {
+			t.Errorf("%q became %q", in, got)
+		}
 	}
 }
