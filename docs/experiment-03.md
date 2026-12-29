@@ -80,7 +80,7 @@ passed on the first try.
 A whole case takes 8 to 11 minutes, because building the lab takes almost 6.
 
 **The leak was real.** The `dns-on` lab had no internet gateway, no public address and no
-allowed outbound traffic. Still, both machines got tokens out to our listener on the
+firewall rule that lets anything out of the lab. Still, both machines got tokens out to our listener on the
 internet, inside questions to the AWS DNS server. This is what each part said:
 
 | Part | The AWS DNS server was on |
