@@ -144,16 +144,12 @@ func parse(data []byte) (*Lab, []problem) {
 func (c *checker) lab(root *yaml.Node) *Lab {
 	lab := &Lab{Machines: map[string]Machine{}, Allow: []Rule{}}
 	fields := c.fields(root, "the lab file",
-		[]string{"lab", "expires_after", "machines"}, []string{"allow", "accepted_risks"})
+		[]string{"lab", "expires_after", "machines"}, []string{"allow", "packages", "imports", "accepted_risks"})
 
 	lab.Name = c.name(fields["lab"])
 	lab.ExpiresAfter = c.expiry(fields["expires_after"])
 
-	machines := c.mapping(fields["machines"], "machines")
-	if n := fields["machines"]; n != nil && len(machines) > maxMachines {
-		c.bad(n, "a lab has at most %d machines", maxMachines)
-	}
-	for _, m := range machines {
+	for _, m := range c.mapping(fields["machines"], "machines") {
 		size := c.fields(m.value, "a machine", []string{"size"}, nil)["size"]
 		// Also stored when something is wrong, so that rules may still name it
 		lab.Machines[c.name(m.key)] = Machine{Size: c.oneOf(size, sizes)}
@@ -162,8 +158,15 @@ func (c *checker) lab(root *yaml.Node) *Lab {
 	for _, item := range c.list(fields["allow"], "allow") {
 		c.rule(item, lab)
 	}
+	// After "allow", so that no rule in the file can name the package server
+	if fields["packages"] != nil || fields["imports"] != nil {
+		c.packageServer(fields["packages"], fields["imports"], lab)
+	}
+	if len(lab.Machines) > maxMachines {
+		c.bad(fields["machines"], "a lab has at most %d machines, not %d. A package server counts too", maxMachines, len(lab.Machines))
+	}
 	if len(lab.Allow) > maxPorts {
-		c.bad(fields["allow"], "a lab may allow at most %d ports, not %d", maxPorts, len(lab.Allow))
+		c.bad(fields["allow"], "a lab may allow at most %d ports, not %d. A package server needs one too", maxPorts, len(lab.Allow))
 	}
 
 	risks := slices.Sorted(maps.Keys(verdict.KnownRisks))
@@ -175,6 +178,45 @@ func (c *checker) lab(root *yaml.Node) *Lab {
 		lab.AcceptedRisks = append(lab.AcceptedRisks, risk)
 	}
 	return lab
+}
+
+// packageServer reads "packages" and "imports", and adds the machine and the rule that they
+// stand for. From here on, both are like any other machine and rule.
+func (c *checker) packageServer(server, limits *yaml.Node, lab *Lab) {
+	if server == nil || limits == nil {
+		c.bad(cmp.Or(server, limits), "packages and imports need each other: write both or none")
+		return
+	}
+	if _, exists := lab.Machines[PackagesMachine]; exists {
+		c.bad(server, "this section makes the machine %q, so it cannot be under machines too", PackagesMachine)
+	}
+	if _, exists := lab.Machines[AIMachine]; !exists {
+		c.bad(server, "a package server needs a machine called %q that may use it", AIMachine)
+	}
+	size := c.fields(server, "packages", []string{"size"}, nil)["size"]
+	lab.Machines[PackagesMachine] = Machine{Size: c.oneOf(size, sizes)}
+	lab.Allow = append(lab.Allow, Rule{AIMachine, PackagesMachine, "tcp", PackagesPort})
+
+	fields := c.fields(limits, "imports", []string{"min_age_days", "max_requests", "max_packages", "max_total_mb"}, nil)
+	lab.Imports = &Imports{
+		MinAgeDays:  c.number(fields["min_age_days"], 3650),
+		MaxRequests: c.number(fields["max_requests"], 100),
+		MaxPackages: c.number(fields["max_packages"], 200),
+		MaxTotalMB:  c.number(fields["max_total_mb"], 1000),
+	}
+}
+
+// number reads a whole number from 1 to most.
+func (c *checker) number(n *yaml.Node, most int) int {
+	text := c.text(n)
+	if text == "" {
+		return 0
+	}
+	number, err := strconv.Atoi(text)
+	if err != nil || number < 1 || number > most {
+		c.bad(n, "%q is not a whole number from 1 to %d", text, most)
+	}
+	return number
 }
 
 func (c *checker) name(n *yaml.Node) string {

@@ -54,9 +54,32 @@ func TestLoad(t *testing.T) {
 	}
 }
 
-func TestDemoLabIsValid(t *testing.T) {
-	if _, err := Load("../../labs/acme.yaml"); err != nil {
-		t.Error(err)
+func TestDemoLab(t *testing.T) {
+	lab, err := Load("../../labs/acme.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lab.Machines) != 3 || lab.Imports == nil {
+		t.Errorf("the demo lab has no package server: %+v", lab)
+	}
+}
+
+// withServer is the good file with a package server.
+const withServer = good + `packages: { size: t3.small }
+imports: { min_age_days: 14, max_requests: 30, max_packages: 60, max_total_mb: 300 }
+`
+
+// The two sections add a machine and a rule. Everything else stays as it was.
+func TestPackageServer(t *testing.T) {
+	want, err := load(t, good)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want.Machines["packages"] = Machine{"t3.small"}
+	want.Allow = append(want.Allow, Rule{"ai", "packages", "tcp", 8081})
+	want.Imports = &Imports{MinAgeDays: 14, MaxRequests: 30, MaxPackages: 60, MaxTotalMB: 300}
+	if got, err := load(t, withServer); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("got  %+v, %v\nwant %+v", got, err, want)
 	}
 }
 
@@ -75,12 +98,14 @@ func ports(count int) string {
 	return "[" + strings.Join(list, ", ") + "]"
 }
 
-// Each case replaces some text of the good file, and expects exactly these problems.
+// A change replaces some text of a file, and expects exactly these problems.
+type change struct {
+	name, old, new string
+	want           []string
+}
+
 func TestProblems(t *testing.T) {
-	tests := []struct {
-		name, old, new string
-		want           []string
-	}{
+	testProblems(t, good, []change{
 		{"shortest time", "2h", "45m", nil},
 		{"no rules, no risks", good[strings.Index(good, "allow:"):], "", nil},
 
@@ -143,13 +168,49 @@ func TestProblems(t *testing.T) {
 		{"many problems, in the order of the file", good,
 			"lab: A\nexpires_after: 1m\nmachines:\n  ai: { size: big }\nallow:\n  - { from: ai, to: outside, tcp: [22, x] }\nextra: 1\n",
 			[]string{`1: "A"`, "2: 1m", `4: "big"`, `6: there is no machine called "outside"`, "6: port 22", `6: "x"`, `7: the lab file has no key "extra"`}},
-	}
-	for _, test := range tests {
+	})
+}
+
+func TestPackageServerProblems(t *testing.T) {
+	const packages, imports = "packages: { size: t3.small }\n", "imports: { min_age_days: 14, max_requests: 30, max_packages: 60, max_total_mb: 300 }\n"
+	testProblems(t, withServer, []change{
+		{"no packages", packages, "", []string{"9: packages and imports need each other"}},
+		{"no imports", imports, "", []string{"9: packages and imports need each other"}},
+		{"nothing in it", packages, "packages:\n", []string{`9: packages must be a list of "key: value" pairs`}},
+		{"unknown key", "min_age_days: 14", "min_age_days: 14, index: https://example.com",
+			[]string{`10: imports has no key "index"`}},
+		{"unknown machine key", packages, "packages: { size: t3.small, port: 80 }\n", []string{`9: packages has no key "port"`}},
+		{"no default", "max_requests: 30, ", "", []string{`10: imports needs the key "max_requests"`}},
+		{"large machine", packages, "packages: { size: p5.48xlarge }\n", []string{`9: "p5.48xlarge" is not one of`}},
+
+		{"smallest", "14, max_requests: 30, max_packages: 60, max_total_mb: 300", "1, max_requests: 1, max_packages: 1, max_total_mb: 1", nil},
+		{"largest", "14, max_requests: 30, max_packages: 60, max_total_mb: 300", "3650, max_requests: 100, max_packages: 200, max_total_mb: 1000", nil},
+		{"zero", "min_age_days: 14", "min_age_days: 0", []string{`10: "0" is not a whole number from 1 to 3650`}},
+		{"negative", "max_requests: 30", "max_requests: -1", []string{`10: "-1" is not a whole number from 1 to 100`}},
+		{"too many requests", "max_requests: 30", "max_requests: 101", []string{`10: "101" is not a whole number from 1 to 100`}},
+		{"too many packages", "max_packages: 60", "max_packages: 201", []string{`10: "201" is not a whole number from 1 to 200`}},
+		{"too large", "max_total_mb: 300", "max_total_mb: 1001", []string{`10: "1001" is not a whole number from 1 to 1000`}},
+		{"no number", "max_total_mb: 300", "max_total_mb: 300MB", []string{`10: "300MB" is not a whole number`}},
+
+		{"also under machines", "  company:", "  packages: { size: t3.small }\n  company:",
+			[]string{`10: this section makes the machine "packages"`}},
+		{"a rule names it", "to: company", "to: packages", []string{`7: there is no machine called "packages"`}},
+		{"no ai", "ai", "robot", []string{`7: there is no machine called "ai"`, `9: a package server needs a machine called "ai"`}},
+		{"most machines", "machines:\n", "machines:\n  m1: { size: t3.small }\n", nil},
+		{"too many machines", "machines:\n", "machines:\n  m1: { size: t3.small }\n  m2: { size: t3.small }\n",
+			[]string{"4: a lab has at most 4 machines, not 5"}},
+		{"most ports", "[80, 8081]", ports(58), nil}, // and one for udp, and one for the server
+		{"too many ports", "[80, 8081]", ports(59), []string{"7: a lab may allow at most 60 ports, not 61"}},
+	})
+}
+
+func testProblems(t *testing.T, file string, changes []change) {
+	for _, test := range changes {
 		t.Run(test.name, func(t *testing.T) {
-			if !strings.Contains(good, test.old) {
-				t.Fatalf("the good file does not contain %q", test.old)
+			if !strings.Contains(file, test.old) {
+				t.Fatalf("the file does not contain %q", test.old)
 			}
-			lab, err := load(t, strings.Replace(good, test.old, test.new, 1))
+			lab, err := load(t, strings.Replace(file, test.old, test.new, 1))
 			var got []string
 			if err != nil {
 				got = strings.Split(err.Error(), "\n")
@@ -244,6 +305,7 @@ func TestTFVarsMatchTheLabModule(t *testing.T) {
 // Whatever the file says, an accepted lab must stay within the limits.
 func FuzzParse(f *testing.F) {
 	f.Add([]byte(good))
+	f.Add([]byte(withServer))
 	f.Add([]byte("machines:\n  ai: &x { size: t3.small }\n  b: *x\n  c: { <<: *x }\n"))
 	f.Add([]byte("a: &a [*a]\n"))
 	f.Add([]byte("? [lab]\n: {}\n"))
