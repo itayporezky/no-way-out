@@ -258,7 +258,7 @@ destroy() {
 # Moving the lab's folder away makes this computer look like another one.
 old_timer() {
     local old old_expires before
-    create 18m
+    create 26m
     read_expiry
     finish_range
     old=$lab_id old_expires=$expires
@@ -322,10 +322,9 @@ at_exit() {
 }
 
 case ${1:-} in
-before-lock) minutes=20 ;;
-create-alone | create-both) minutes=20 ;;
-destroy) minutes=25 ;;
-old-timer) minutes=40 ;;
+before-lock | create-alone | create-both) minutes=25 ;;
+destroy) minutes=30 ;;
+old-timer) minutes=55 ;;
 *)
     echo "usage: $0 before-lock | create-alone | create-both | destroy | old-timer" >&2
     exit 2

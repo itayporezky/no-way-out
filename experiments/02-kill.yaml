@@ -4,3 +4,7 @@ expires_after: 45m
 
 machines:
   ai: { size: t3.small }
+
+# 'range create' tests every lab, and one with an open way out would not be kept
+accepted_risks:
+  - aws-time-service

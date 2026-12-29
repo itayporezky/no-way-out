@@ -17,6 +17,10 @@ just build
 AWS_PROFILE=range-admin bin/range audit -save-baseline
 ```
 
+Since phase 3, `range create` also tests the lab that it built and deletes one that fails.
+So `destroy` and `old-timer` now need the listener too: `just listener-on`. Their times
+below include the test. The results further down are from before that change.
+
 Then run the cases one after another, because only one lab may exist. Get a new
 MFA session when the script asks for one.
 
@@ -31,7 +35,7 @@ experiments/02-kill.sh before-lock
 | `create-alone` | only `range`, while OpenTofu builds. OpenTofu goes on without it | 17 |
 | `create-both` | `range` and OpenTofu, while the tunnel endpoint is being created | 17 |
 | `destroy` | `range` and OpenTofu, while `range delete` destroys the lab | 20 |
-| `old-timer` | nothing: lab A is deleted early, and its timer fires while lab B runs | 25 |
+| `old-timer` | nothing: lab A is deleted early, and its timer fires while lab B runs | 35 |
 
 The minutes are estimates. The script finds the right moment in the normal output of
 `range` and OpenTofu, so the product has no code that exists only for this test.
