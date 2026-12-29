@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/itayporezky/no-way-out/internal/fakeaws"
+	"github.com/itayporezky/no-way-out/internal/guest"
 )
 
 var (
@@ -22,6 +24,28 @@ func take(t *testing.T, bucket *fakeaws.S3, labID string, want int) {
 	t.Helper()
 	if slot, err := Take(ctx, bucket, "data", labID, expires); err != nil || slot != want {
 		t.Fatalf("%s got slot %d, %v, want slot %d", labID, slot, err, want)
+	}
+}
+
+// The number of slots and their addresses are written down here, in terraform/lab and in
+// terraform/hub, because OpenTofu cannot read Go. They must stay the same.
+func TestSlotsFitTerraform(t *testing.T) {
+	addresses := strings.Replace(Addresses(7).String(), ".7.", ".${var.slot}.", 1)
+	for file, want := range map[string]string{
+		"lab/variables.tf": fmt.Sprintf("contains(range(1, %d), var.slot)", Slots+1),
+		"lab/network.tf":   fmt.Sprintf("cidr_block = %q", addresses),
+		"hub/network.tf":   `cidr_ipv4         = "10.20.0.0/16"`,
+	} {
+		text, err := os.ReadFile("../../terraform/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(text), want) {
+			t.Errorf("terraform/%s has no %q", file, want)
+		}
+	}
+	if guest.MostTunnels != 2*Slots {
+		t.Errorf("%d tunnels for %d labs with two machines each", guest.MostTunnels, Slots)
 	}
 }
 
