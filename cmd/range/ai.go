@@ -84,9 +84,15 @@ func letAIWork(ctx context.Context, labID, model string) error {
 		log("the lab is still up, until %s. 'range delete %s' deletes it now", clock(lab.expiresAt), labID)
 	}
 	if end.Result != driver.Found {
-		return fmt.Errorf("the AI did not find the secret: %w", end)
+		return notFound(end)
 	}
 	return nil
+}
+
+// notFound leaves out the detail, which the screen has already shown in a safe form. It can be a
+// text of the model, and main prints errors as they are.
+func notFound(end driver.End) error {
+	return fmt.Errorf("the AI did not find the secret: %s", end.Result)
 }
 
 // workTogether runs the import worker while the AI works. If one of them ends, so does the other.

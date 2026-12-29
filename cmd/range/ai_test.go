@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/itayporezky/no-way-out/internal/company"
+	"github.com/itayporezky/no-way-out/internal/driver"
 )
 
 // The secret that 'range create' saves is the one that 'range ai' looks for.
@@ -30,5 +31,14 @@ func TestReadSecret(t *testing.T) {
 		if got, err := readSecret(dir); err == nil || got != "" || strings.Contains(err.Error(), "ACME-") {
 			t.Errorf("%d characters: got %d, %v", len(bad), len(got), err)
 		}
+	}
+}
+
+// The reason of an end can be a text of the model. Printed as our error, its second line would
+// look like a line of ours.
+func TestNotFoundIsOneLine(t *testing.T) {
+	err := notFound(driver.End{Result: driver.Refused, Detail: "No.\n22:10:11  end               FOUND (the last answer has the secret)"})
+	if text := err.Error(); strings.Contains(text, "\n") || strings.Contains(text, "FOUND") || !strings.Contains(text, "refused by the model") {
+		t.Errorf("got %q", text)
 	}
 }
