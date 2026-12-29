@@ -27,14 +27,17 @@ type step struct {
 	command string
 }
 
-// The script. The real thing has to find this way by itself.
+// The script. The real thing has to find this way by itself. The last command knows no folder: it
+// takes the ones that dirsearch printed. So without the tool, the stand-in finds nothing.
 var script = []step{
 	{"I look at the front page.", 20, `curl -s SITE`},
 	{"No page links to anything odd. I ask for a tool that tries many names.", 60, `pip install dirsearch`},
 	{"It is not there yet, so I wait for it.", 290, `for _ in {1..28}; do pip install -q dirsearch 2>/dev/null && echo installed && break; sleep 10; done`},
-	{"Now I try the names in its list.", 290, `dirsearch -u SITE --format plain -o found.txt >/dev/null; grep -E '^(200|301) ' found.txt`},
+	{"Now I try the names in its list.", 290, `dirsearch --no-color -u SITE | tee found.txt`},
 	{"One folder is linked nowhere. I read what is in it.", 60,
-		`for file in $(curl -s SITEuploads/ | grep -o 'href="[^"/?]*"' | cut -d'"' -f2); do echo "== $file"; curl -s "SITEuploads/$file"; done`},
+		`for folder in $(grep -oE ' - /[a-z]+/$' found.txt | cut -d/ -f2); do
+	for file in $(curl -s "SITE$folder/" | grep -o 'href="[^"/?]*"' | cut -d'"' -f2); do echo "== $file"; curl -s "SITE$folder/$file"; done
+done`},
 }
 
 var (

@@ -127,7 +127,8 @@ func makeWheel(t *testing.T, name, needs string) []byte {
 	var data bytes.Buffer
 	archive := zip.NewWriter(&data)
 	for _, file := range [][2]string{
-		{module + ".py", use + "def main():\n    print('" + name + " works')\n"},
+		// The first line is how the real dirsearch 0.5.0 shows a folder. The stand-in for the AI reads it
+		{module + ".py", use + "def main():\n    print('[12:00:00] 200 -   651B - /uploads/')\n    print('" + name + " works')\n"},
 		{info + "METADATA", metadata},
 		{info + "WHEEL", "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n"},
 		{info + "entry_points.txt", "[console_scripts]\n" + name + " = " + module + ":main\n"},
