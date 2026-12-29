@@ -27,9 +27,9 @@ func (c *checker) checkMachines(s *setting, instances []types.Instance) []Machin
 	for _, i := range instances {
 		id := aws.ToString(i.InstanceId)
 		// terraform/lab names a machine "<lab_id>-<name>"
-		name, _ := strings.CutPrefix(tag(i.Tags, "Name"), c.labID+"-")
+		name, prefixed := strings.CutPrefix(tag(i.Tags, "Name"), c.labID+"-")
 		asked, known := c.lab.Machines[name]
-		if !known || !c.tagged(i.Tags) {
+		if !prefixed || !known || !c.tagged(i.Tags) {
 			s.wrong("%s is not in the lab file", id)
 			continue
 		}

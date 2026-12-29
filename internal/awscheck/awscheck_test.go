@@ -348,6 +348,7 @@ func TestWrongMachines(t *testing.T) {
 		"machine without our tags": func(f *fake) {
 			f.instances[ai].Tags = tags("Name", labID+"-ai")
 		},
+		"machine without the lab ID in its name": func(f *fake) { f.instances[ai].Tags = labTags("ai") },
 		"second machine with the same name": func(f *fake) {
 			f.instances = append(f.instances, machine("ai", "t3.small"))
 		},
