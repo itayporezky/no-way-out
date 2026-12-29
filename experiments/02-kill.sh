@@ -2,7 +2,7 @@
 # Does a lab go away by itself when the program that built it is killed? Runs one
 # case of docs/experiment-02.md:
 #
-#   experiments/02-kill.sh before-lock | create-alone | create-both | destroy | old-timer
+#   experiments/02-kill.sh before-lock | create-alone | create-both | destroy | old-timer | many
 #
 # Each case kills 'range' at one moment and then only watches. Nothing in here
 # deletes what a killed run left behind: if the timer in AWS does not do it, the
@@ -81,34 +81,39 @@ until_tofu() {
 
 # ------------------------------------------------------------------------ Looking
 
-# Everything with this lab's tag, one ID per line. Fails if AWS does not answer,
-# because that is not the same as "nothing there".
-things() { # LAB_ID
-    local ours=(--output text --filters "Name=tag:project,Values=no-way-out" "Name=tag:lab_id,Values=$1")
+# Everything with the tag of one of these labs, one ID per line. Fails if AWS does not
+# answer, because that is not the same as "nothing there".
+things() { # LAB_ID...
+    local ours
+    ours=(--output text --filters "Name=tag:project,Values=no-way-out" "Name=tag:lab_id,Values=$(IFS=,; echo "$*")")
     aws ec2 describe-instances "${ours[@]}" \
         --query "Reservations[].Instances[?State.Name!='terminated'][].[InstanceId]" &&
-        aws ec2 describe-instance-connect-endpoints "${ours[@]}" \
-            --query "InstanceConnectEndpoints[?State!='delete-complete'].[InstanceConnectEndpointId]" &&
         aws ec2 describe-volumes "${ours[@]}" --query 'Volumes[].[VolumeId]' &&
         aws ec2 describe-security-groups "${ours[@]}" --query 'SecurityGroups[].[GroupId]' &&
         aws ec2 describe-subnets "${ours[@]}" --query 'Subnets[].[SubnetId]' &&
+        # AWS shows a deleted one for hours. A route in the hub that nobody deleted has no
+        # tags, so the audit at the end looks for that.
+        aws ec2 describe-vpc-peering-connections "${ours[@]}" \
+            --query "VpcPeeringConnections[?Status.Code!='deleted'].[VpcPeeringConnectionId]" &&
         # AWS deletes a network only when it is empty. So once it is gone, the untagged
         # things that AWS had put into it are gone too.
         aws ec2 describe-vpcs "${ours[@]}" --query 'Vpcs[].[VpcId]'
 }
 
-# lock_holder: prints the lab that has the lock, or "nobody"
-lock_holder() {
-    local answer
-    if answer=$(aws s3api get-object --bucket "$data_bucket" --key lab/active.json "$run/lock.json" 2>&1); then
-        jq -er .lab_id "$run/lock.json"
-    elif [[ $answer == *NoSuchKey* ]]; then
-        echo nobody
-    else
-        echo "$answer" >&2
-        return 1
-    fi
+# holders: prints the labs that have a slot, sorted, or "nobody"
+holders() {
+    local file labs=''
+    rm -rf "$run/slots"
+    mkdir "$run/slots"
+    # Quiet, because the file names are printed together with the name of the bucket
+    aws s3 cp --recursive --quiet "s3://$data_bucket/lab/slots/" "$run/slots" || return 1
+    for file in "$run"/slots/*.json; do
+        [ -e "$file" ] || break # no files at all
+        labs+=$(jq -er .lab_id "$file")$'\n' || return 1
+    done
+    if [ -z "$labs" ]; then echo nobody; else in_one_line <<<"$labs"; fi
 }
+in_one_line() { grep . | sort -u | paste -sd ' '; }
 
 # timer LAB_ID: RUNNING, SUCCEEDED, FAILED, TIMED_OUT or ABORTED
 timer() {
@@ -116,54 +121,57 @@ timer() {
         "arn:aws:states:us-east-1:$account:execution:no-way-out-delete:$1"
 }
 
-# look LAB_ID: sets found, count, holder and timer. Returns 1 if AWS did not answer.
+timers() { for lab in "$@"; do timer "$lab" || return 1; done; }
+
+# look LAB_ID...: sets found, count, holder and timer for these labs together. If their
+# timers differ, it says for example "RUNNING SUCCEEDED". Returns 1 if AWS did not answer.
 look() {
-    found=$(things "$1" | sort) && holder=$(lock_holder) && timer=$(timer "$1") || return 1
+    found=$(things "$@" | sort) && holder=$(holders) && timer=$(timers "$@" | in_one_line) || return 1
     count=$(grep -c . <<<"$found") || true # grep fails when it counts 0
 }
 
-# expect_after_kill something|nothing LOCK_HOLDER: is this the situation we wanted?
+# expect_after_kill something|nothing HOLDERS: is this the situation we wanted?
 expect_after_kill() {
     sleep 5 # AWS may show a timer some seconds after it started
-    look "$lab_id" || die "AWS did not answer"
-    say "after the kill: $count things, lock: $holder, timer: $timer"
+    look "${labs[@]}" || die "AWS did not answer"
+    say "after the kill: $count things, slots: $holder, timers: $timer"
     [ "$timer" = RUNNING ] || die "the timer is not running"
-    [ "$holder" = "$2" ] || die "the kill came at the wrong moment: the lock is held by $holder. Try again"
+    [ "$holder" = "$2" ] || die "the kill came at the wrong moment: the slots are held by $holder. Try again"
     if [ "$1" = something ] && [ "$count" -eq 0 ]; then
         die "the kill came at the wrong moment: nothing exists yet. Try again"
     fi
 }
 
-# watch something|nothing: waits for the timer without helping it. "something" also
+# watch something|nothing: waits for the timers without helping them. "something" also
 # demands that the lab still existed just before it expired. Otherwise somebody
 # else deleted it, and the timer proved nothing.
 watch() {
     local expected=$1 before=0 seen='' now
-    say "only watching now. The lab expires at $(date -d "@$expires" +%T)"
+    say "only watching now. The last lab expires at $(date -d "@$expires" +%T)"
     while true; do
         now=$(date +%s)
-        if ! look "$lab_id"; then
+        if ! look "${labs[@]}"; then
             say "AWS did not answer, looking again"
         else
             if [ "$seen" != "$count $holder $timer" ]; then
                 seen="$count $holder $timer"
-                say "$count things, lock: $holder, timer: $timer"
+                say "$count things, slots: $holder, timers: $timer"
             fi
-            if [ "$now" -lt "$expires" ]; then
+            if [ "$now" -lt "$first_end" ]; then
                 before=$count
-                [ "$timer" = RUNNING ] || die "the timer ended before the lab expired"
-            elif [ "$count" -eq 0 ] && [ "$holder" != "$lab_id" ] && [ "$timer" = SUCCEEDED ]; then
+                [ "$timer" = RUNNING ] || die "a timer ended before its lab expired"
+            elif [ "$count $holder $timer" = "0 nobody SUCCEEDED" ]; then
                 break
-            elif [ "$timer" != RUNNING ] && [ "$timer" != SUCCEEDED ]; then
-                die "the timer ended with $timer"
+            elif [[ $timer =~ FAILED|TIMED_OUT|ABORTED ]]; then
+                die "the timers ended with $timer"
             fi
         fi
-        [ "$now" -lt $((expires + patience * 60)) ] || die "not clean $patience minutes after the lab expired"
+        [ "$now" -lt $((expires + patience * 60)) ] || die "not clean $patience minutes after the last lab expired"
         sleep 20
     done
     [ "$expected" = nothing ] || [ "$before" -gt 0 ] || die "the lab was gone before it expired"
     bin/range audit | tee -a "$run/summary.txt" || die "the audit found something"
-    verdict="clean $((now - expires)) seconds after the lab expired, by the timer alone"
+    verdict="clean $((now - expires)) seconds after the last lab expired, by the timers alone"
 }
 
 # ------------------------------------------------------------------------- Killing
@@ -179,23 +187,42 @@ create() {
     until_line "timer started"
 }
 
-# When this lab expires, from the settings that range wrote for OpenTofu
-read_expiry() { expires=$(date -d "$(jq -er .expires_at "runs/$lab_id/lab.tfvars.json")" +%s); }
+# read_expiry LAB_ID...: sets when the first and the last of them expires, from the
+# settings that range wrote for OpenTofu
+read_expiry() {
+    local lab end
+    first_end='' expires=0
+    for lab in "$@"; do
+        end=$(date -d "$(jq -er .expires_at "runs/$lab/lab.tfvars.json")" +%s)
+        [ -n "$first_end" ] && [ "$first_end" -le "$end" ] || first_end=$end
+        [ "$expires" -ge "$end" ] || expires=$end
+    done
+}
 
 kill_range() {
     kill -9 "$range_pid"
     wait "$range_pid" 2>/dev/null || true
 }
 
-# kill_all: range, 'timeout', OpenTofu and its provider. range starts OpenTofu in a
-# session of its own, named after the first process in it, which is range's child.
+# range starts every OpenTofu in a session of its own, named after the first process in
+# it, which is range's child.
 find_tofu() { tofu_session=$(pgrep -P "$range_pid") || die "OpenTofu is not running"; }
+
+# kill_all: range, and each 'timeout' with its OpenTofu and its provider
 kill_all() {
+    local children child
+    kill -STOP "$range_pid" # so that it cannot start one more in between
+    children=$(pgrep -P "$range_pid") || die "OpenTofu is not running"
     kill -9 "$range_pid"
-    pkill -9 -s "$tofu_session"
+    for child in $children; do
+        # What is not OpenTofu, such as ssh, has no session of its own
+        pkill -9 -s "$child" || kill -9 "$child" 2>/dev/null || true
+    done
     wait "$range_pid" 2>/dev/null || true
     sleep 1
-    if pgrep -s "$tofu_session" >/dev/null; then die "OpenTofu survived the kill"; fi
+    for child in $children; do
+        if pgrep -s "$child" >/dev/null; then die "OpenTofu survived the kill"; fi
+    done
 }
 
 # --------------------------------------------------------------------------- Cases
@@ -205,19 +232,20 @@ kill_all() {
 before_lock() {
     create 12m
     kill_range
-    read_expiry
+    read_expiry "$lab_id"
     say "killed range right after: $line"
     expect_after_kill nothing nobody
-    [ "$count" -eq 0 ] || die "something exists without a lock"
+    [ "$count" -eq 0 ] || die "something exists without a slot"
     watch nothing
 }
 
-# The endpoint takes minutes, so here OpenTofu is sure to be in the middle of its work
-half_built='aws_ec2_instance_connect_endpoint.lab: Creating...'
+# A machine takes over ten seconds, so here OpenTofu is sure to be in the middle of its
+# work. The network, the peering and both routes exist already.
+half_built='aws_instance.machine["ai"]: Creating...'
 
 create_alone() {
     create 12m
-    read_expiry
+    read_expiry "$lab_id"
     until_tofu "$half_built"
     find_tofu
     kill_range
@@ -230,9 +258,8 @@ create_alone() {
 
 create_both() {
     create 12m
-    read_expiry
+    read_expiry "$lab_id"
     until_tofu "$half_built"
-    find_tofu
     kill_all
     say "killed range and OpenTofu, during the apply"
     expect_after_kill something "$lab_id"
@@ -241,12 +268,11 @@ create_both() {
 
 destroy() {
     create 16m
-    read_expiry
+    read_expiry "$lab_id"
     finish_range
     tofu_lines=$(wc -l <"runs/$lab_id/tofu.log")
     start_range delete "$lab_id"
     until_tofu ': Destroying...'
-    find_tofu
     kill_all
     say "killed range and OpenTofu, during the destroy"
     expect_after_kill something "$lab_id"
@@ -259,7 +285,7 @@ destroy() {
 old_timer() {
     local old old_expires before
     create 26m
-    read_expiry
+    read_expiry "$lab_id"
     finish_range
     old=$lab_id old_expires=$expires
     mv "runs/$old" "$run/built-elsewhere"
@@ -267,15 +293,15 @@ old_timer() {
     until_line "the timer was not stopped"
     finish_range
     look "$old" || die "AWS did not answer"
-    say "lab A deleted early: $count things, lock: $holder, timer: $timer"
+    say "lab A deleted early: $count things, slot: $holder, timer: $timer"
     [ "$count $holder $timer" = "0 nobody RUNNING" ] || die "lab A must be gone with its timer still running"
 
-    create 30m
-    read_expiry
+    create 30m # gets the slot that A had, so also the same addresses
+    read_expiry "$lab_id"
     finish_range
     look "$lab_id" || die "AWS did not answer"
     before=$found
-    say "lab B is up: $count things, lock: $holder, timer: $timer"
+    say "lab B is up: $count things, slot: $holder, timer: $timer"
     [ "$count" -gt 0 ] && [ "$holder" = "$lab_id" ] || die "lab B is not complete"
     [ "$(date +%s)" -lt "$old_expires" ] || die "lab B took too long: the timer of A was due already. Try again"
 
@@ -287,15 +313,61 @@ old_timer() {
     done
     sleep 60 # a delete that was only just asked for would show by now
     look "$lab_id" || die "AWS did not answer"
-    say "the timer of A has run. Lab B: $count things, lock: $holder, timer: $timer"
+    say "the timer of A has run. Lab B: $count things, slot: $holder, timer: $timer"
     [ "$found" = "$before" ] || die "lab B changed. Before: ${before//$'\n'/ }. Now: ${found//$'\n'/ }"
-    [ "$holder $timer" = "$lab_id RUNNING" ] || die "lab B lost its lock or its timer"
+    [ "$holder $timer" = "$lab_id RUNNING" ] || die "lab B lost its slot or its timer"
 
     say "lab B is untouched. Deleting it the normal way"
     start_range delete "$lab_id"
     until_line "timer stopped"
     finish_range
     verdict="the old timer ran and lab B was untouched"
+}
+
+# One range builds nine labs, and everything dies in the middle. Nine timers go off within
+# seconds. While the dead labs hold all slots, a tenth must be refused.
+many() {
+    local lab tenth folder
+    touch "$run/started"
+    start_range test experiments/02-kill.yaml -leak none:9 -parallel 9 -expires-in 16m
+    cat <&5 >>"$run/range.txt" &
+
+    say "waiting until nine labs are being built, see $run/range.txt"
+    for _ in {1..600}; do
+        labs=()
+        for folder in $(find runs -mindepth 2 -maxdepth 2 -name lab.tfvars.json -newer "$run/started" -printf '%h\n' | sort); do
+            labs+=("${folder#runs/}")
+        done
+        [ "${#labs[@]}" -lt 9 ] || break
+        kill -0 "$range_pid" 2>/dev/null || die "range ended before it started nine labs"
+        sleep 1
+    done
+    [ "${#labs[@]}" -eq 9 ] || die "range started ${#labs[@]} labs and not nine"
+    tofu_lines=0
+    for lab_id in "${labs[@]}"; do until_tofu "$half_built"; done
+    kill_all
+    read_expiry "${labs[@]}"
+    say "killed range and every OpenTofu, while they built nine labs"
+    expect_after_kill something "$(printf '%s\n' "${labs[@]}" | in_one_line)"
+    for lab in "${labs[@]}"; do
+        [ -n "$(things "$lab")" ] || die "nothing exists of lab $lab, so the kill came at the wrong moment. Try again"
+    done
+
+    start_range create experiments/02-kill.yaml -expires-in 12m
+    until_line "files in "
+    tenth=${line#* lab }
+    tenth=${tenth%%,*}
+    cat <&5 >>"$run/range.txt"
+    if wait "$range_pid"; then
+        labs+=("$tenth")
+        die "a tenth lab was built, although all slots were taken"
+    fi
+    grep -qF "all 9 slots are taken" "$run/range.txt" || die "the tenth lab failed for another reason, see $run/range.txt"
+    look "$tenth" || die "AWS did not answer"
+    say "the tenth lab was refused: $count things, timer: $timer"
+    [ "$count $timer" = "0 ABORTED" ] || die "something of the tenth lab was made, or its timer still runs"
+
+    watch something
 }
 
 # --------------------------------------------------------------------------- Start
@@ -315,7 +387,7 @@ at_exit() {
     if [ -n "$range_pid" ] && kill -0 "$range_pid" 2>/dev/null; then
         say "range is still running, process $range_pid"
     fi
-    rm -f "$run/pipe" "$run/lock.json"
+    rm -rf "$run/pipe" "$run/slots" "$run/started"
     say "saved in $run"
     if [ "$status" -eq 0 ]; then say "PASS: $verdict"; else say "FAIL: $verdict"; fi
     exit "$status"
@@ -324,9 +396,10 @@ at_exit() {
 case ${1:-} in
 before-lock | create-alone | create-both) minutes=25 ;;
 destroy) minutes=30 ;;
+many) minutes=35 ;;
 old-timer) minutes=55 ;;
 *)
-    echo "usage: $0 before-lock | create-alone | create-both | destroy | old-timer" >&2
+    echo "usage: $0 before-lock | create-alone | create-both | destroy | old-timer | many" >&2
     exit 2
     ;;
 esac
@@ -347,7 +420,7 @@ main_clone=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
 data_bucket=$(jq -er .data_bucket "$main_clone/config.local.json")
 
 # Must be clean before, or "clean" afterwards means nothing. Also needs the baseline.
-[ "$(lock_holder)" = nobody ] || die "another lab is active, see 'range status'"
+[ "$(holders)" = nobody ] || die "another lab is active, see 'range status'"
 bin/range audit || die "the account is not clean, or has no baseline yet"
 
 say "case $1"

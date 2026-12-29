@@ -21,8 +21,8 @@ Since phase 3, `range create` also tests the lab that it built and deletes one t
 So `destroy` and `old-timer` now need the listener too: `just listener-on`. Their times
 below include the test. The results further down are from before that change.
 
-Then run the cases one after another, because only one lab may exist. Get a new
-MFA session when the script asks for one.
+Then run the cases one after another: each wants an account without labs, so that "clean"
+means something. Get a new MFA session when the script asks for one.
 
 ```bash
 aws sts get-caller-identity --profile range-operator-mfa   # asks for the MFA code
@@ -31,11 +31,12 @@ experiments/02-kill.sh before-lock
 
 | Case | Killed with `kill -9` | Minutes |
 |---|---|---|
-| `before-lock` | `range`, between starting the timer and taking the lock | 17 |
+| `before-lock` | `range`, between starting the timer and taking a slot | 17 |
 | `create-alone` | only `range`, while OpenTofu builds. OpenTofu goes on without it | 17 |
-| `create-both` | `range` and OpenTofu, while the tunnel endpoint is being created | 17 |
+| `create-both` | `range` and OpenTofu, while the machine is being created | 17 |
 | `destroy` | `range` and OpenTofu, while `range delete` destroys the lab | 20 |
 | `old-timer` | nothing: lab A is deleted early, and its timer fires while lab B runs | 35 |
+| `many` | `range` and nine OpenTofus, while one `range test` builds nine labs. **Not run yet** | 25 |
 
 The minutes are estimates. The script finds the right moment in the normal output of
 `range` and OpenTofu, so the product has no code that exists only for this test.
@@ -43,6 +44,11 @@ After the kill it checks that it hit the moment. If not, it stops and says so.
 
 From then on it only watches, as `range-read`, which cannot change anything. If you
 stop the script, it says what is left and how to delete it, but deletes nothing.
+
+**What `many` adds.** Nine timers go off within seconds of each other, and share the hub's
+route table. All nine labs must go away and all slots must be free. While the dead labs
+still hold every slot, the script also starts a tenth lab. It must be refused without
+making anything.
 
 **Why `old-timer` needs a trick.** A normal `range delete` stops the timer. It keeps
 the timer if this computer did not build the lab, because then it cannot know whether
@@ -91,9 +97,9 @@ may send. Without it, every other alert of this design would be lost too.
 
 ### The timer's own alert
 
-A timer that cannot finish must send an email, fail, and keep the lock. This starts one
+A timer that cannot finish must send an email, fail, and keep the slot. This starts one
 for a lab without a name. The janitor refuses that before it asks AWS anything, so this
-timer can delete nothing, and it uses no lock. It can run next to the cases above.
+timer can delete nothing, and it has no slot. It can run next to the cases above.
 
 ```bash
 export AWS_PROFILE=range-operator AWS_REGION=us-east-1
@@ -114,17 +120,17 @@ aws stepfunctions describe-execution --profile range-read --query status --outpu
 ## How to read the result
 
 The last line of a case says PASS or FAIL. `runs/exp02-CASE-TIME/` keeps the output.
-The first four cases pass only if all of this is true:
+All cases but `old-timer` pass only if all of this is true:
 
-- Right after the kill, the timer runs, and the lab and its lock are as expected.
+- Right after the kill, the timer runs, and the lab and its slot are as expected.
 - Something of the lab still exists in the last look before it expires. Otherwise
   somebody else deleted it. Does not apply to `before-lock`, which builds nothing.
-- At most 15 minutes after expiry, nothing carries the lab's tag, the lock is free, and
+- At most 15 minutes after expiry, nothing carries the lab's tag, all slots are free, and
   the timer's own status is `SUCCEEDED`. The script asks EC2 itself, not `range`.
 - `range audit` finds nothing unexpected.
 
 `old-timer` passes only if the timer of A ran to its end and lab B then still has
-exactly the same resources, its lock and its running timer.
+exactly the same resources, its slot and its running timer. B gets the slot that A had.
 
 The two alert tests pass only if their emails arrive.
 
@@ -134,7 +140,10 @@ audit covers EC2 in us-east-1 only, not other services or regions.
 
 ## Result
 
-**Yes.** Run on 29 December 2026 in us-east-1: all five cases passed on the first try,
+This is from before labs had slots: there was one lock, one lab at a time, and a tunnel
+endpoint in every lab. The cases have to run again with the hub.
+
+**Yes.** Run on 29 December 2026 in us-east-1: the first five cases passed on the first try,
 and both alert emails arrived.
 
 | Case | What happened | Clean after expiry |
