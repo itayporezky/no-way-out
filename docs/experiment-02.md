@@ -46,11 +46,21 @@ something elsewhere is still building it. The script moves lab A's folder out of
 `runs/`, so this computer looks like another one. The timer that fires later is the
 real one, started by the real `range create`.
 
-### An untagged leftover
+### An untagged leftover, and the email about it
 
 Things without our tags cannot be deleted by tag, so the audit must at least report
 them. Our own roles cannot make one, so this uses `range-admin`. DHCP options are only
 a saved setting: they are attached to nothing and do nothing.
+
+First see that the hourly check runs by itself. An hour after `terraform/control` was
+applied, and before you start the check by hand, its log must have a line with
+"findings":
+
+```bash
+aws logs tail /aws/lambda/no-way-out-janitor --since 65m --profile range-read | grep findings
+```
+
+Then make the leftover, and let both the laptop and the real Lambda find it:
 
 ```bash
 leftover=$(AWS_PROFILE=range-admin aws ec2 create-dhcp-options \
@@ -58,10 +68,42 @@ leftover=$(AWS_PROFILE=range-admin aws ec2 create-dhcp-options \
   --query DhcpOptions.DhcpOptionsId --output text)
 
 AWS_PROFILE=range-read bin/range audit; echo "exit code $?"
-# must list "dhcp-options" with that ID and "none of our tags", and exit with 1
+# must list "dhcp-options" with that ID and "without our layer tag", and exit with 1
+
+# Takes over a minute, because the check looks twice. The AWS CLI gives up after 60
+# seconds and starts the check again, unless it is told to wait longer.
+AWS_PROFILE=range-admin aws lambda invoke --region us-east-1 --cli-read-timeout 200 \
+  --function-name no-way-out-janitor --cli-binary-format raw-in-base64-out \
+  --payload '{"mode":"audit"}' /dev/stdout
+# must show the ID under "findings", and an email with this ID must arrive
 
 AWS_PROFILE=range-admin aws ec2 delete-dhcp-options --dhcp-options-id "$leftover"
 AWS_PROFILE=range-read bin/range audit; echo "exit code $?"      # 0
+```
+
+The email is the point. It proves that the subscription is confirmed and that the Lambda
+may send. Without it, every other alert of this design would be lost too.
+
+### The timer's own alert
+
+A timer that cannot finish must send an email, fail, and keep the lock. This starts one
+for a lab without a name. The janitor refuses that before it asks AWS anything, so this
+timer can delete nothing, and it uses no lock. It can run next to the cases above.
+
+```bash
+export AWS_PROFILE=range-operator AWS_REGION=us-east-1
+account=$(aws sts get-caller-identity --query Account --output text)
+aws stepfunctions start-execution --name "alert-test-$(date +%s)" \
+  --state-machine-arn "arn:aws:states:us-east-1:$account:stateMachine:no-way-out-delete" \
+  --input '{"lab_id":"","expires_at":"2020-01-01T00:00:00Z"}' --query executionArn --output text
+```
+
+It tries 80 times, so wait about 45 minutes. Then an email "a lab was not deleted" must
+arrive, and this must say `FAILED`:
+
+```bash
+aws stepfunctions describe-execution --profile range-read --query status --output text \
+  --execution-arn EXECUTION_ARN
 ```
 
 ## How to read the result
@@ -78,6 +120,8 @@ The first four cases pass only if all of this is true:
 
 `old-timer` passes only if the timer of A ran to its end and lab B then still has
 exactly the same resources, its lock and its running timer.
+
+The two alert tests pass only if their emails arrive.
 
 What it does not test: a kill in every possible millisecond, or AWS itself failing.
 The unit tests in `internal/lifecycle` kill a simulated `range` before every step. The

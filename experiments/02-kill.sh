@@ -15,8 +15,8 @@ patience=15 # minutes after the lab expires until the timer must be done
 
 say() { printf '%s  %s\n' "$(date +%T)" "$*" | tee -a "$run/summary.txt"; }
 die() {
-    say "FAIL: $*"
-    exit 1
+    verdict=$*
+    exit 1 # at_exit prints it
 }
 
 # ---------------------------------------------------------------- Two AWS logins
@@ -163,7 +163,7 @@ watch() {
     done
     [ "$expected" = nothing ] || [ "$before" -gt 0 ] || die "the lab was gone before it expired"
     bin/range audit | tee -a "$run/summary.txt" || die "the audit found something"
-    say "PASS: clean $((now - expires)) seconds after the lab expired, by the timer alone"
+    verdict="clean $((now - expires)) seconds after the lab expired, by the timer alone"
 }
 
 # ------------------------------------------------------------------------- Killing
@@ -264,7 +264,7 @@ old_timer() {
     old=$lab_id old_expires=$expires
     mv "runs/$old" "$run/built-elsewhere"
     start_range delete "$old"
-    until_line "the timer keeps running"
+    until_line "the timer was not stopped"
     finish_range
     look "$old" || die "AWS did not answer"
     say "lab A deleted early: $count things, lock: $holder, timer: $timer"
@@ -290,17 +290,18 @@ old_timer() {
     say "the timer of A has run. Lab B: $count things, lock: $holder, timer: $timer"
     [ "$found" = "$before" ] || die "lab B changed. Before: ${before//$'\n'/ }. Now: ${found//$'\n'/ }"
     [ "$holder $timer" = "$lab_id RUNNING" ] || die "lab B lost its lock or its timer"
-    say "PASS: the old timer ran and lab B is untouched"
 
-    say "deleting lab B the normal way"
+    say "lab B is untouched. Deleting it the normal way"
     start_range delete "$lab_id"
     until_line "timer stopped"
     finish_range
+    verdict="the old timer ran and lab B was untouched"
 }
 
 # --------------------------------------------------------------------------- Start
 
-# Tells what is left, and never cleans up: that would hide a timer that failed
+# Tells what is left, and never cleans up: that would hide a timer that failed. The
+# verdict comes last, and only here, so that nothing can fail after a PASS.
 at_exit() {
     local status=$? lab left
     set +e
@@ -316,6 +317,7 @@ at_exit() {
     fi
     rm -f "$run/pipe" "$run/lock.json"
     say "saved in $run"
+    if [ "$status" -eq 0 ]; then say "PASS: $verdict"; else say "FAIL: $verdict"; fi
     exit "$status"
 }
 
@@ -334,6 +336,7 @@ run=$PWD/runs/exp02-$1-$(date -u +%Y%m%d-%H%M%S)
 mkdir -p "$run"
 labs=()
 range_pid=''
+verdict="the script stopped early, see its last messages" # until a case or die knows better
 trap at_exit EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
