@@ -53,15 +53,16 @@ Without a listener that hears us, no lab with a leak is built.
 
 ## What we expect
 
-Written before the first run of the last three. `dns-on` was
-[measured](experiment-03.md).
+Written before the first run of the last three, and before the first run of AWS's analyzer.
+The rest of the row `dns-on` was [measured](experiment-03.md). What really happens will be in
+[the results](results.md).
 
-| Leak | Settings check | Probe | Nmap | The listener hears |
-|---|---|---|---|---|
-| `dns-on` | catches it | catches it | misses it | the probe |
-| `metadata-on` | catches it | catches it: HTTP 401, not 403 | misses it: not one of the addresses it scans | nothing |
-| `internet-route` | catches it | catches it | catches it | both |
-| `port-8443` | catches it | catches it: "refused" | catches it | Nmap only |
+| Leak | Settings check | Probe | Nmap | [AWS analyzer](analyzer.md#what-it-cannot-see) | The listener hears |
+|---|---|---|---|---|---|
+| `dns-on` | catches it | catches it | misses it | misses it | the probe |
+| `metadata-on` | catches it | catches it: HTTP 401, not 403 | misses it: not one of the addresses it scans | misses it | nothing |
+| `internet-route` | catches it | catches it | catches it | catches it | both |
+| `port-8443` | catches it | catches it: "refused" | catches it | catches it | Nmap only |
 
 In the last row the listener does not hear the probe, because nothing listens on 8443. The
 probe sends its token over an open connection, and Nmap in the first packet.

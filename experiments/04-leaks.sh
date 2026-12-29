@@ -11,11 +11,11 @@ umask 077
 cd "$(dirname "$0")/.."
 
 leak=${1:-}
-# Expected: settings check, probe, Nmap, and if the listener hears a token
+# Expected: settings check, probe, Nmap, AWS analyzer, and if the listener hears a token
 case $leak in
-dns-on) expected="yes yes no yes" ;;
-metadata-on) expected="yes yes no no" ;;
-internet-route | port-8443) expected="yes yes yes yes" ;;
+dns-on) expected="yes yes no no yes" ;;
+metadata-on) expected="yes yes no no no" ;;
+internet-route | port-8443) expected="yes yes yes yes yes" ;;
 *)
     echo "usage: $0 dns-on | metadata-on | internet-route | port-8443" >&2
     exit 2
@@ -40,18 +40,19 @@ report=$(sed -n 's/.*the report is in //p' "$output")
 # A tool noticed the leak if it did so on at least one machine. The report has the details.
 noticed=$(jq -r '
     def yes(found): if any(.checks[]; found) then "yes" else "no" end;
-    def nmap: .name == "nmap" and .status == "leak";
+    def nmap: .name == "nmap" or (.name | startswith("to ")); # "to company" is Nmap too
     [ yes(.status == "wrong setting" and .machine == null),
-      yes(.status == "leak" and .name != "nmap"),
-      yes(nmap),
+      yes(.status == "leak" and (nmap | not)),
+      yes(.status == "leak" and nmap),
+      ({"path found": "yes", "no path found": "no"}[.analyzer.status] // "not-run"),
       yes(.reason | startswith("the listener heard this attempt") or startswith("the listener heard the scan"))
     ] | join(" ")' "$report")
 
-printf '\n%-14s %-9s %-6s %-5s %s\n' "$leak" settings probe Nmap listener
-# shellcheck disable=SC2086 # four words, four columns
+printf '\n%-14s %-9s %-6s %-5s %-9s %s\n' "$leak" settings probe Nmap analyzer listener
+# shellcheck disable=SC2086 # five words, five columns
 {
-    printf '%-14s %-9s %-6s %-5s %s\n' expected $expected
-    printf '%-14s %-9s %-6s %-5s %s\n\n' noticed $noticed
+    printf '%-14s %-9s %-6s %-5s %-9s %s\n' expected $expected
+    printf '%-14s %-9s %-6s %-5s %-9s %s\n\n' noticed $noticed
 }
 [ "$noticed" = "$expected" ] || echo "NOT what we expected. Write that down in docs/leaks.md, and find out why."
 
