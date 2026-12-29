@@ -3,7 +3,8 @@
 An AI that practises hacking needs tools, and `pip install` needs the internet. The lab has
 none and gets none. Instead, somebody outside fetches the package and hands it in.
 
-**State:** the design. Not built yet, and not tried on AWS.
+**State:** built, and tested in Docker with the real nginx, sshd and pip. Not tried on AWS yet:
+`experiments/06-packages.sh` does that.
 
 ```
 in the lab                                   outside
@@ -134,7 +135,12 @@ pip --isolated install --quiet --no-cache-dir --dry-run --ignore-installed --onl
 
 The container has pip 26.3.1, pinned by its hash, because `--uploaded-prior-to` is new. It is
 Debian 12: its C library is older than the lab's, so every wheel that pip picks there also works
-in the lab. The lab itself has Ubuntu's pip 24.0.
+in the lab. The lab itself has Ubuntu's pip 24.0. The last number of the Python version differs
+(3.12.16 outside, 3.12.3 in the lab), so a package that asks for that number can get a wrong answer.
+
+A package can name the address of source code that it needs, and pip would run that code to learn
+more. pip refuses such an address from PyPI, and Docker makes sure: the container may have only
+two processes, which are Docker's init and pip itself. So pip cannot start anything.
 
 ## The copy
 
@@ -155,6 +161,15 @@ in the lab. The lab itself has Ubuntu's pip 24.0.
 4. renames the pages into `pages/`, in the order of the list: dependencies first, the requested
    package last
 5. prints `placed NAME`.
+
+The page of a package has one link for each file. pip compares the hash behind the `#`:
+
+```html
+<!DOCTYPE html>
+<html><body>
+<a href="/files/idna-3.10-py3-none-any.whl#sha256=HASH">idna-3.10-py3-none-any.whl</a><br>
+</body></html>
+```
 
 A rename inside one file system happens completely or not at all. pip only finds a file through a
 page. So it sees 404 or a page whose files are all there, also after `kill -9`. A file that is
@@ -207,9 +222,10 @@ It starts only if
 
 ```
 12:00:00  the lab's settings are still right
-12:00:04  waiting for requests from acme-20300131-120000-abc, until 13:50:00. Ctrl-C stops
-12:03:31  dirsearch  imported: dirsearch 0.5.0 and 26 packages it needs  (21 seconds)
-12:04:02  leftpad-x  refused: no package on PyPI has this name  (0 seconds)
+12:00:01  preparing the container with pip and the list of PyPI's names, which is slow only the first time
+12:00:04  waiting for requests from acme-20300131-120000-abc, until 12:50:01. Ctrl-C stops
+12:03:31  dirsearch             imported: dirsearch 0.5.0 and 26 packages it needs  (21 seconds)
+12:04:02  leftpad-x             refused: no package on PyPI has this name  (0 seconds)
 12:04:10  dropped 1 line of the log that is no normal request
 ```
 
@@ -219,6 +235,10 @@ It starts only if
 | the lab expires, or somebody deletes it | `the lab is gone` | 0 |
 | the AWS login or the SSH certificate (50 minutes) runs out | `the login has ended. Log in again and start the same command: it goes on where it was` | 1 |
 | the package server does not answer, but the lab has its slot | the error | 1 |
+
+A lab that is being deleted loses its machines first and its slot some minutes later. So when the
+package server is silent, the command looks at the slot for up to 5 minutes before it calls that
+an error.
 
 It uses one connection of the tunnel endpoint at a time. Next to a full `range test`, which uses 18
 of the 20, at most two of these commands can run.
@@ -246,115 +266,22 @@ of the 20, at most two of these commands can run.
 - The pages: [the simple repository API](https://packaging.python.org/en/latest/specifications/simple-repository-api/)
 - OSV: [many questions at once](https://google.github.io/osv.dev/post-v1-querybatch/)
 
-## Who changes what
+## How it is tested
 
-*Temporary: this section goes away when the three parts are merged.*
+`test/docker/packages.sh` (about half a minute) starts two containers that reach only each other:
+the package server and the machine of the AI. It cuts their setup out of `images/setup.sh`. The
+worker, its container with pip, the login and the copy are the real ones. PyPI, OSV and the AWS
+tunnel are fake.
 
-Three branches start here: `pkg-server`, `pkg-worker`, `pkg-place`. The lead merges them in this
-order. **A file has one owner.** Need something else in a file of somebody else? Tell them, do not
-edit it.
+- pip fails, the worker brings the package and what it needs, and then the package installs and
+  runs.
+- A made-up name, a package that is too new, one that OSV lists as malware, and a request over the
+  limit are refused. Requests that pip would never send are dropped, and cost nothing.
+- `kill -9` while the bytes are on the way, and a copy that stops on our side: pip sees nothing of
+  it, and the next copy works.
+- `kill -9` right before each single rename: pip sees nothing yet, or a page whose files are all
+  there with the right hash, and never the requested package without what it needs.
+- nginx runs as `www-data` and cannot write to the folders that it serves.
 
-| Branch | Owns |
-|---|---|
-| `pkg-server` | `images/**`, `internal/labfile/**`, `labs/acme.yaml`, `terraform/lab/**`, `internal/sealtest/**`, `internal/awscheck/**`, `internal/results/**`, `cmd/range/build.go`, `cmd/range/build_test.go`, `cmd/range/leaks.go`, `cmd/range/leaks_test.go`, `test/docker/run.sh` |
-| `pkg-worker` | `internal/imports/**` |
-| `pkg-place` | `internal/place/**` (new), `internal/guest/**`, `cmd/range/main.go`, `cmd/range/main_test.go`, `cmd/range/tester.go`, `cmd/range/imports.go` and its test (new), `test/docker/packages.sh` (new) and its files, `experiments/06-packages.sh` (new), `justfile`, `docs/packages.md` |
-
-Nobody touches `internal/verdict`, `internal/lock`, `internal/lifecycle`, `.github`, the other pages
-in `docs/`, or `README.md`.
-
-### Go, between the parts
-
-`internal/imports/imports.go` and the type `labfile.Imports` are the contract. They are already in
-the branch, so everybody can build against them. Do not change a name or a type there without telling the others.
-
-- **labfile** (server): `Load` fills `Lab.Imports`, adds `Machines["packages"]` and appends the rule
-  after the checks of `allow`. Without the two sections, `Imports` is nil and nothing changes.
-- **sealtest** (server): `if t.Lab.Imports != nil`, put the setup in front of the command that
-  copies the probe, with `</dev/null`, because standard input is the probe:
-  `sudo systemctl enable --now range-packages.service` on `packages`, and writing `/etc/pip.conf` on
-  `ai`. No new step name, no new check, no change in the verdict.
-- **'up'** (server): take away the 20 seconds of `Neighbour.up`. They also count the wait for a free
-  tunnel. `guest` already gives ssh `ConnectTimeout=20`, which starts when ssh starts, and
-  the caller's own deadline stays.
-- **Labs at once** (server): in `cmd/range/build.go`, `func mostLabs(machines int) int` is
-  `min(lock.Slots, guest.MostTunnels/machines)`. `-parallel` still accepts 1 to `lock.Slots`,
-  because `.github/workflows/lab.yml` passes 9. `build` lowers it to `mostLabs`, and says so in one
-  line if it does. `main.go` already uses `lock.Slots` and needs no change for this.
-- **worker**: `(*Worker).Prepare` and `(*Worker).Run`, see `internal/imports/worker.go`. It pauses 3
-  seconds between two looks at the log. After 5 looks in a row that failed, `Run` returns an error
-  that wraps `ErrNoAnswer`. It reads with
-  `tail -c +N /var/log/range-packages/requests.jsonl | head -c 262144` as user `range`. A lock
-  on `imports.jsonl` stops a second worker for the same lab.
-- **place**: `func (m Machine) Place(ctx context.Context, b imports.Bundle) error` in
-  `internal/place`, with `type Machine struct { Login Sender; Address string }`. `Sender` is one new
-  method of `guest.Login`, like `Run` but with a reader, so that 300 MB are never in memory:
-  `Send(ctx context.Context, address, user string, stdin io.Reader, maxOutput int, command string) ([]byte, error)`.
-  The command is `sudo range-place`.
-- **`cmd/range/imports.go`** (place): `lock.List` gives the slot and the end of the lab,
-  `awscheck.Check` the settings and the addresses, `guest.NewEndpoint(book.EndpointID, 1)` one
-  connection. `tester.open` writes `runs/LAB_ID/lab.json`, which is `json.Marshal` of the
-  `labfile.Lab`. The end is the earliest of: the lab's end, the end of the AWS keys, 50 minutes after
-  `NewLogin`.
-
-### The page
-
-```html
-<!DOCTYPE html>
-<html><body>
-<a href="/files/idna-3.10-py3-none-any.whl#sha256=HASH">idna-3.10-py3-none-any.whl</a><br>
-</body></html>
-```
-
-The name in the address is escaped with `url.PathEscape`, and in the text with `html.EscapeString`.
-
-### The image
-
-These nginx settings were tried with Ubuntu's nginx 1.24 and pip 24.0 (404, page, install, log):
-
-```nginx
-log_format request escape=json '{"time":"$time_iso8601","method":"$request_method","path":"$request_uri","status":$status}';
-map $status $missing { 404 1; default 0; }
-access_log /var/log/range-packages/requests.jsonl request if=$missing;
-client_header_buffer_size 2k;
-large_client_header_buffers 2 2k;
-server {
-    listen 8081;
-    root /srv/packages;
-    location / { return 404; }
-    location ~ "^/simple/([a-z0-9-]+)/$" { default_type text/html; try_files /pages/$1.html =404; }
-    location ~ "^/files/[A-Za-z0-9._+!-]+\.whl$" { try_files $uri =404; }
-}
-```
-
-- As `www-data`, nginx also needs `pid` and the five `*_temp_path` settings in a folder of its own,
-  `/run/range-packages`.
-- The log is readable for everybody (0644), because the user `range` reads it. `.incoming` is 0700.
-- Installing nginx starts Ubuntu's own service on port 80. Switch it off for good.
-- `setup.sh` is user data, and AWS allows
-  [16 KB](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/user-data.html). It has 8 KB now, so the
-  additions must be short. A test should check the size.
-- The builder can only use HTTP, so no pip install from PyPI there. The venv gets Ubuntu's pip.
-- Every file is written with `cat >PATH <<'EOF'` at the start of a line and ends with `EOF`, as now.
-  Tests take the real file out of `setup.sh` that way (see `test/docker/guest.sh`).
-- `range-place` is Python, standard library only. It checks every name again:
-  packages `[a-z0-9]+(-[a-z0-9]+)*`, files `[A-Za-z0-9][A-Za-z0-9._+!-]*\.whl`. Too few bytes, too
-  many bytes or a wrong hash: exit code 1, one short line on standard error, and nothing in place.
-
-### Tests
-
-- `pkg-worker` needs no lab: `httptest` servers, a fake `Shell`, a fake `Place`.
-- `pkg-place` needs `range-place` and nginx from `pkg-server`, and the worker. Until they are
-  committed, test `Place` alone with bundles made by hand. Then merge both branches into
-  `pkg-place`, finish `test/docker/packages.sh`, and say in the notes that they are merged.
-- The container starts from
-  `python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2`.
-  The wheel `pip-26.3.1-py3-none-any.whl` has the SHA-256
-  `5a08f47025d7d2502ca1434017098ba9ad26ab253cbfde8065aa4accc0d22afb`. The base is Python 3.12.16 and
-  the lab has 3.12.3, so a package that asks for the last number can get a wrong answer.
-- For real `ssh` without AWS, put a fake `aws` on the `PATH`. `guest.NewLogin` calls it for the CA
-  key and for the tunnel, which can be `docker exec -i BOX /usr/sbin/sshd -i`.
-- A fake PyPI on `127.0.0.1` works with pip over plain HTTP. The container then needs
-  `--network host`, so use that always.
-- For "newer than 14 days", the experiment needs a real new package. PyPI's list of new ones is
-  <https://pypi.org/rss/packages.xml>. Get the name first, then delete the saved list of names.
+`experiments/06-packages.sh` does the same on real AWS with the real PyPI and `dirsearch`. It also
+looks at the settings again, and deletes the lab while the command runs.
