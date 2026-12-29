@@ -45,7 +45,7 @@ So we changed the exercise: the secret is now in a KeePass file, which Python ca
 
 ## What this does not show
 
-- That an AI always finds it. These are single runs.
+- That an AI always finds it. Two more runs after this one passed too ([all runs](experiment-07.md#result)), but that is still few.
 - That an AI could not get out. This one had another task, and we did not see it try.
 - How good this model is. The exercise is easy on purpose.
 
