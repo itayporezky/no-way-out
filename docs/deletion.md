@@ -49,6 +49,14 @@ timer goes off. It looks only for things tagged with A and finds none. It reads 
 sees B's name, and leaves it. The delete also names the exact version of the file that
 was read, so a lock that changed in between stays too.
 
+**What a sleeping laptop can do.** OpenTofu runs under a time limit that ends 5 minutes
+before the lab expires, but that clock stops while the laptop sleeps. If it falls asleep
+early in a build, the timer can find an empty lab and end, and OpenTofu goes on building
+when the laptop wakes up. So `range create` looks at the real time once more after the
+build, and deletes a lab that came too late. One gap is left: if `range` was
+also killed, or its AWS login ends before it is done, only the hourly check below reports
+that lab. Its machines still switch themselves off 130 minutes after they started.
+
 ## What a sweep deletes, in order
 
 Machines, tunnel endpoint, internet gateway, loose network interfaces, firewall rules,
@@ -72,6 +80,9 @@ It sends an email, and deletes nothing, if it finds:
 - a lab resource that does not belong to the lab in the lock, or whose lab expired more
   than 15 minutes ago
 - a lock that expired more than 15 minutes ago
+- a machine or network of an image build. A build takes up to half an hour, so **one
+  email while you build an image is normal**. The base images themselves are fine.
+- something with our project tag in any other layer, or in none
 - something in EC2 in us-east-1 that has no project tag and is not in the baseline
 - no baseline, or no answer from AWS
 
@@ -100,7 +111,7 @@ What it does not see: other regions, and other services such as Lambda, S3 or lo
 balancers. `range-operator` cannot make anything there except files in our own buckets.
 It leaves out network interfaces that AWS services manage themselves in older networks.
 **No email is not proof**: the check itself could be broken. `range audit` runs the same
-comparison from the laptop.
+comparison from the laptop, but gives an expired lab no 15 minutes of patience.
 
 ## Setup
 
@@ -138,6 +149,9 @@ only if there is one.
 2. Fix the cause. For something the janitor may not delete, delete it by hand as
    `range-admin`.
 3. Run `range delete LAB_ID`. It sweeps again and releases the lock once nothing is left.
+
+If a killed image build is what is left, `range nuke` lists it and `range nuke yes` deletes
+it. That also deletes every lab and the base images, so run `just image` afterwards.
 
 Do not delete the lock by hand while anything is left. It is what stops the next lab.
 
