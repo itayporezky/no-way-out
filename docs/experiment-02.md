@@ -130,4 +130,24 @@ audit covers EC2 in us-east-1 only, not other services or regions.
 
 ## Result
 
-Not run yet.
+**Yes.** Run on 29 December 2026 in us-east-1: all five cases passed on the first try,
+and both alert emails arrived.
+
+| Case | What happened | Clean after expiry |
+|---|---|---|
+| `before-lock` | nothing was built, the timer ran and ended | 80 seconds |
+| `create-alone` | 8 things existed when `range` died, all deleted | 99 seconds |
+| `create-both` | 8 things existed when both died, all deleted | 101 seconds |
+| `destroy` | 8 things still existed after the kill, all deleted | 108 seconds |
+| `old-timer` | A's timer ran while B was up. B kept its 8 things, its lock and its timer | does not apply |
+
+"Clean" includes the second look a minute after the first and the release of the lock.
+The things themselves were gone 48 to 57 seconds after expiry.
+
+| Alert | What happened |
+|---|---|
+| Untagged leftover | reported by `range audit` and by the Lambda, email received |
+| A timer that cannot finish | gave up after 40 minutes, status `FAILED`, email received |
+| Hourly check | ran by itself an hour after the setup, nothing unexpected |
+
+Each case ran once, so this shows that the design works, not how often it could fail.
