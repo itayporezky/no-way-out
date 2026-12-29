@@ -43,7 +43,7 @@ ENDPOINT=$(docker run -d --label "$name" --network "$name" --ip 10.30.0.20 "$nam
 stranger=$(docker run -d --label "$name" --network "$name" --ip 10.30.0.40 "$name" sleep 600)
 export MACHINE ENDPOINT
 
-login() { LAB_SSH_USER=$1 LAB_SSH_PRINCIPALS=$2 scripts/lab-ssh.sh i-1 "$3" 2>&1; }
+login() { LAB_SSH_ENDPOINT=eice-1 LAB_SSH_USER=$1 LAB_SSH_PRINCIPALS=$2 scripts/lab-ssh.sh i-1 "$3" 2>&1; }
 
 # refused USER PRINCIPALS: sshd itself must say no
 refused() {

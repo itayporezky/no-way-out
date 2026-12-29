@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Opens SSH to a lab machine through its EC2 Instance Connect Endpoint:
+# Opens SSH to a lab machine through the EC2 Instance Connect Endpoint in the hub, which all
+# labs share:
 #
 #   scripts/lab-ssh.sh INSTANCE_ID [COMMAND...]
 #
@@ -15,8 +16,9 @@
 #   scripts/lab-ssh.sh --make-login DIR [VALIDITY]
 #   LAB_SSH_DIR=DIR scripts/lab-ssh.sh INSTANCE_ID [COMMAND...]
 #
-# The listener has other users, who need other names in the certificate. For them,
-# scripts/listener.sh sets LAB_SSH_USER and LAB_SSH_PRINCIPALS.
+# The listener has a tunnel endpoint of its own, and other users, who need other names in the
+# certificate. For them, scripts/listener.sh sets LAB_SSH_ENDPOINT, LAB_SSH_USER and
+# LAB_SSH_PRINCIPALS.
 set -euo pipefail
 umask 077 # the files below are for us only
 
@@ -46,6 +48,20 @@ fi
 instance=${1:?usage: lab-ssh.sh INSTANCE_ID [COMMAND...]}
 shift
 
+# The hub and the lab are different networks, and then AWS opens a tunnel only to an address,
+# not to an instance ID
+address=$(aws ec2 describe-instances --instance-ids "$instance" --output text \
+    --query 'Reservations[0].Instances[0].PrivateIpAddress')
+[[ $address =~ ^[0-9.]+$ ]] || { echo "lab-ssh: $instance has no private address" >&2; exit 1; }
+
+if [ -n "${LAB_SSH_ENDPOINT:-}" ]; then
+    endpoint=$LAB_SSH_ENDPOINT
+else
+    # terraform/hub writes this
+    endpoint=$(aws ssm get-parameter --name /no-way-out/hub --query Parameter.Value --output text |
+        jq -er .endpoint_id)
+fi
+
 if [ -n "${LAB_SSH_DIR:-}" ]; then
     dir=$LAB_SSH_DIR
 else
@@ -64,7 +80,8 @@ options=(
     -o BatchMode=yes # fail instead of asking a question
 
     # Trust the host key we see first, then insist on it. The file is new for
-    # each run, and the instance ID stands in for the host name.
+    # each run. The instance ID stands in for the host name, because the next lab
+    # in the same slot has the same addresses.
     -o StrictHostKeyChecking=accept-new
     -o UserKnownHostsFile="$dir/known_hosts"
     -o GlobalKnownHostsFile=none
@@ -74,7 +91,7 @@ options=(
     -o ConnectTimeout=20
     -o ServerAliveInterval=15
 
-    -o ProxyCommand="aws ec2-instance-connect open-tunnel --instance-id %h"
+    -o ProxyCommand="aws ec2-instance-connect open-tunnel --instance-connect-endpoint-id $endpoint --private-ip-address $address"
 )
 
 # Not exec: this shell must stay to delete the login afterwards

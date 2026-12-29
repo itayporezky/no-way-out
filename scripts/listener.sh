@@ -24,6 +24,8 @@ address_book=$(aws ssm get-parameter --name /no-way-out/listener --query Paramet
 instance=$(jq -er .instance_id <<<"$address_book")
 public_ip=$(jq -er .public_ip <<<"$address_book")
 zone=$(jq -er .zone <<<"$address_book")
+LAB_SSH_ENDPOINT=$(jq -er .endpoint_id <<<"$address_book") # its own, not that of the labs
+export LAB_SSH_ENDPOINT
 
 # login USER PRINCIPALS COMMAND. The principals are the names inside the certificate.
 login() { LAB_SSH_USER=$1 LAB_SSH_PRINCIPALS=$2 scripts/lab-ssh.sh "$instance" "$3"; }

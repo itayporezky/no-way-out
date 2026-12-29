@@ -8,7 +8,8 @@ case "$1 $2 $*" in
     echo '{"instance_id":"i-1","public_ip":"10.30.0.5","private_ip":"10.30.0.5","endpoint_id":"eice-1","zone":"leak.example.com"}'
     ;;
 "ssm get-parameter "*/no-way-out/ssh-ca*) cat "$WORK/range-ca" ;;
-"ec2-instance-connect open-tunnel "*) exec docker exec -i "$ENDPOINT" nc 10.30.0.5 22 ;;
+"ec2-instance-connect open-tunnel "*"--instance-connect-endpoint-id eice-1 --private-ip-address 10.30.0.5") exec docker exec -i "$ENDPOINT" nc 10.30.0.5 22 ;;
+"ec2 describe-instances "*PrivateIpAddress*) echo 10.30.0.5 ;;
 "ec2 describe-instances "*) echo stopped ;;
 "ec2 start-instances "*) docker start "$MACHINE" ;;
 "ec2 stop-instances "*) docker stop "$MACHINE" ;;
