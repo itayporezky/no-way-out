@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -296,5 +299,46 @@ func TestUnknownModeIsAnError(t *testing.T) {
 	j, _, _, _ := setup()
 	if _, err := j.run(ctx, job{}); err == nil {
 		t.Error("an empty job was accepted")
+	}
+}
+
+// The alarm in AWS stays quiet as long as it sees this line. So it must be there after every
+// check that worked, and never after one whose alert was lost.
+func TestLastLineOfTheCheck(t *testing.T) {
+	var out bytes.Buffer
+	log.SetOutput(&out)
+	defer log.SetOutput(os.Stderr)
+
+	j, _, bucket, mail := setup()
+	if _, err := j.run(ctx, job{Mode: "audit"}); err != nil || !strings.HasSuffix(out.String(), auditFinished+"\n") {
+		t.Errorf("nothing found: error %v, log\n%s", err, &out)
+	}
+
+	out.Reset()
+	bucket.Files = nil // no baseline, which is a finding
+	if _, err := j.run(ctx, job{Mode: "audit"}); err != nil || len(mail.sent) != 1 || !strings.HasSuffix(out.String(), auditFinished+"\n") {
+		t.Errorf("alert sent: error %v, %d alerts, log\n%s", err, len(mail.sent), &out)
+	}
+
+	out.Reset()
+	mail.fail = errors.New("no such topic")
+	if _, err := j.run(ctx, job{Mode: "audit"}); err == nil || strings.Contains(out.String(), auditFinished) {
+		t.Errorf("alert lost: error %v, log\n%s", err, &out)
+	}
+
+	out.Reset()
+	if _, err := j.run(ctx, job{Mode: "sweep", LabID: "lab-a"}); err != nil || strings.Contains(out.String(), auditFinished) {
+		t.Errorf("a sweep is no check: error %v, log\n%s", err, &out)
+	}
+}
+
+// The program that writes the line and the filter that counts it must use the same words
+func TestAlarmKnowsTheLastLine(t *testing.T) {
+	code, err := os.ReadFile("../../terraform/control/alarms.tf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(code), `= "\"`+auditFinished+`\""`) {
+		t.Errorf("terraform/control/alarms.tf does not look for %q", auditFinished)
 	}
 }

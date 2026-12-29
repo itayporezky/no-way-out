@@ -40,6 +40,10 @@ const grace = 15 * time.Minute
 // (terraform/control/janitor.tf), and then nobody would send the email.
 const lookFor = 150 * time.Second
 
+// auditFinished is the last line of a check that worked. AWS counts these lines, and
+// sends an email if there are none for hours (terraform/control/alarms.tf).
+const auditFinished = "audit finished"
+
 type job struct {
 	Mode  string `json:"mode"`
 	LabID string `json:"lab_id"`
@@ -125,6 +129,7 @@ func (j janitor) audit(ctx context.Context) (any, error) {
 			return nil, fmt.Errorf("send the alert: %w", err)
 		}
 	}
+	log.Print(auditFinished)
 	return map[string][]string{"findings": findings}, nil
 }
 

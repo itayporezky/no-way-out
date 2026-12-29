@@ -144,8 +144,13 @@ What it does not see: other regions, and other services such as Lambda, S3 or lo
 balancers. `range-operator` cannot make anything there except files in our own buckets.
 It leaves out network interfaces that AWS services manage themselves in older networks, and
 analyzer questions without our tag, which cost nothing.
-**No email is not proof**: the check itself could be broken. `range audit` runs the same
-comparison from the laptop, but gives an expired lab no 15 minutes of patience.
+
+**If the check itself breaks**, AWS notices (`terraform/control/alarms.tf`). The janitor ends every
+check that worked with the line `audit finished`. If there is none for 3 hours, CloudWatch sends an email,
+and another one when the checks are back. A second alarm watches for a timer that failed, so you
+may get two emails about the same lab. **One gap is left:** all of these emails go through the same
+topic to the same address. If that is broken, nobody hears anything. `range audit` runs the same comparison
+from the laptop, but gives an expired lab no 15 minutes of patience.
 
 ## Setup
 

@@ -179,3 +179,46 @@ run "hourly_check" {
     error_message = "Logs must not pile up."
   }
 }
+
+run "alarms" {
+  # The most important one: no check at all must count as bad
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.audit_silent.treat_missing_data == "breaching"
+      && aws_cloudwatch_metric_alarm.audit_silent.comparison_operator == "LessThanThreshold"
+      && aws_cloudwatch_metric_alarm.audit_silent.threshold == 1
+    )
+    error_message = "Silence of the hourly check must be an alarm."
+  }
+
+  # The check runs once an hour, so a shorter period would have gaps
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.audit_silent.period == 3600
+    error_message = "Every period must be long enough for one check."
+  }
+
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.audit_silent.metric_name == aws_cloudwatch_log_metric_filter.audit_finished.metric_transformation[0].name
+      && aws_cloudwatch_metric_alarm.audit_silent.namespace == aws_cloudwatch_log_metric_filter.audit_finished.metric_transformation[0].namespace
+      && aws_cloudwatch_log_metric_filter.audit_finished.log_group_name == aws_cloudwatch_log_group.janitor.name
+    )
+    error_message = "The alarm must watch the number that comes from the janitor's log."
+  }
+
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.timer_failed.metric_name == "ExecutionsFailed"
+      && aws_cloudwatch_metric_alarm.timer_failed.dimensions == tomap({ StateMachineArn = aws_sfn_state_machine.delete.arn })
+    )
+    error_message = "The second alarm must watch the delete timer."
+  }
+
+  assert {
+    condition = alltrue([
+      for alarm in [aws_cloudwatch_metric_alarm.audit_silent, aws_cloudwatch_metric_alarm.timer_failed] :
+      alarm.alarm_actions == toset([aws_sns_topic.alerts.arn])
+    ])
+    error_message = "Both alarms must send the email."
+  }
+}
