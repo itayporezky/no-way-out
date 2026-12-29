@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -23,6 +24,10 @@ func TestUnexpected(t *testing.T) {
 	snapshot := sweep.Resource{Type: "snapshot", ID: "snap-1", Layer: "image"}
 	builder := sweep.Resource{Type: "instance", ID: "i-builder", Layer: "image"}
 	noLayer := sweep.Resource{Type: "volume", ID: "vol-1", LabID: "a"}
+	listener := sweep.Resource{Type: "instance", ID: "i-listener", Layer: "listener", RunningSince: time.Now().Add(-11 * time.Hour)}
+	address := sweep.Resource{Type: "elastic-ip", ID: "eipalloc-listener", Layer: "listener"}
+	forgotten := listener
+	forgotten.RunningSince = time.Now().Add(-13 * time.Hour)
 	noLabID := sweep.Resource{Type: "subnet", ID: "subnet-1", Layer: "lab"}
 
 	tests := []struct {
@@ -38,6 +43,8 @@ func TestUnexpected(t *testing.T) {
 		{"an older lab next to the active one", []sweep.Resource{labVPC}, nil, "b", []sweep.Resource{labVPC}},
 		{"a lab thing without a lab ID, and no lab", []sweep.Resource{noLabID}, nil, "", []sweep.Resource{noLabID}},
 		{"our tags without a layer", []sweep.Resource{labVPC, noLayer}, nil, "a", []sweep.Resource{noLayer}},
+		{"the listener", []sweep.Resource{listener, address}, nil, "", nil},
+		{"a listener that was left on", []sweep.Resource{forgotten, address}, nil, "a", []sweep.Resource{forgotten}},
 		{"a forgotten image build", []sweep.Resource{image, builder}, nil, "a", []sweep.Resource{builder}},
 	}
 	for _, test := range tests {

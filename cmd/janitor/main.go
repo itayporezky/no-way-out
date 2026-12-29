@@ -166,6 +166,10 @@ func (j janitor) look(ctx context.Context) ([]string, error) {
 		case r.Layer == "image" && (r.Type == "image" || r.Type == "snapshot"): // these stay between labs
 		case r.Layer == "image":
 			findings = append(findings, fmt.Sprintf("%s belongs to an image build. That is fine only if one is running now.", r))
+		case r.ListenerLeftOn():
+			findings = append(findings, fmt.Sprintf("%s is the listener, running since %s. Switch it off: just listener-off",
+				r, r.RunningSince.Format(time.RFC3339)))
+		case r.Layer == "listener": // stays between labs
 		default:
 			findings = append(findings, fmt.Sprintf("%s has our project tag, but its layer is %q.", r, r.Layer))
 		}

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
@@ -26,9 +27,23 @@ type Resource struct {
 	ID    string `json:"id"`
 	LabID string `json:"lab_id,omitempty"`
 	Layer string `json:"layer,omitempty"`
+
+	// RunningSince is zero for everything but a machine that runs. The baseline does
+	// not keep it.
+	RunningSince time.Time `json:"-"`
 }
 
 func (r Resource) String() string { return r.Type + " " + r.ID }
+
+// listenerLimit is how long the listener may run at a time. It switches itself off
+// after 8 hours (terraform/listener/setup.sh), so more than this means that it did not.
+const listenerLimit = 12 * time.Hour
+
+// ListenerLeftOn reports whether this is the listener's machine, and somebody forgot it.
+// It costs money, and strangers on the internet can reach it.
+func (r Resource) ListenerLeftOn() bool {
+	return r.Layer == "listener" && !r.RunningSince.IsZero() && time.Since(r.RunningSince) > listenerLimit
+}
 
 // deleteOrder is every kind that a lab or an image build can have. A kind comes after the ones that
 // use it. Routes and firewall rules have no line of their own: routes go with their

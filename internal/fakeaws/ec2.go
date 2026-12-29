@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
@@ -24,6 +25,9 @@ type Thing struct {
 	MadeByAWS bool   // a network interface of an AWS service
 	Group     string // for a security group rule: its group
 	Egress    bool   // for a security group rule: its direction
+
+	Stopped  bool      // for a machine
+	Launched time.Time // for a machine
 
 	deleting bool
 }
@@ -133,9 +137,11 @@ func (f *EC2) DescribeInstances(_ context.Context, in *ec2.DescribeInstancesInpu
 		state := types.InstanceStateNameRunning
 		if t.deleting {
 			state = types.InstanceStateNameShuttingDown
+		} else if t.Stopped {
+			state = types.InstanceStateNameStopped
 		}
 		out.Reservations = append(out.Reservations, types.Reservation{Instances: []types.Instance{{
-			InstanceId: &t.ID, VpcId: vpc(t), Tags: tags(t), State: &types.InstanceState{Name: state},
+			InstanceId: &t.ID, VpcId: vpc(t), Tags: tags(t), State: &types.InstanceState{Name: state}, LaunchTime: &t.Launched,
 		}}})
 	}
 	return out, err

@@ -28,7 +28,9 @@ func Unexpected(ours, others, baseline []sweep.Resource, activeLab string) []swe
 	for _, resource := range ours {
 		// Without the layer tag, the timer would not delete it
 		inActiveLab := activeLab != "" && resource.LabID == activeLab && resource.Layer == "lab"
-		if !inActiveLab && !baseImage(resource) {
+		// The listener stays between labs, but its machine should mostly be off
+		listener := resource.Layer == "listener" && !resource.ListenerLeftOn()
+		if !inActiveLab && !baseImage(resource) && !listener {
 			unexpected = append(unexpected, resource)
 		}
 	}

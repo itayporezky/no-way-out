@@ -103,6 +103,14 @@ func TestAudit(t *testing.T) {
 		return &fakeaws.Thing{Type: kind, ID: id, Tags: map[string]string{"project": "no-way-out", "layer": layer}}
 	}
 
+	// The listener's machine and address, and the network card that AWS adds without tags
+	listener := func(running time.Duration, stopped bool) []*fakeaws.Thing {
+		machine := tagged("instance", "i-listener", "listener")
+		machine.VPC, machine.Launched, machine.Stopped = "vpc-listener", time.Now().Add(-running), stopped
+		return []*fakeaws.Thing{machine, tagged("vpc", "vpc-listener", "listener"), tagged("elastic-ip", "eipalloc-listener", "listener"),
+			{Type: "network-interface", ID: "eni-listener", VPC: "vpc-listener", GoesWith: "i-listener"}}
+	}
+
 	for name, test := range map[string]struct {
 		things  []*fakeaws.Thing
 		prepare func(*fakeaws.EC2, *fakeaws.S3)
@@ -133,6 +141,12 @@ func TestAudit(t *testing.T) {
 		},
 		"base images": {
 			things: []*fakeaws.Thing{tagged("image", "ami-1", "image"), tagged("snapshot", "snap-1", "image")},
+		},
+		"the listener at work":       {things: listener(11*time.Hour, false)},
+		"the listener, switched off": {things: listener(100*time.Hour, true)},
+		"the listener, left on": {
+			things: listener(13*time.Hour, false),
+			want:   []string{"instance i-listener is the listener, running since"},
 		},
 		"a killed image build": {
 			things: []*fakeaws.Thing{tagged("instance", "i-builder", "image"), tagged("vpc", "vpc-builder", "image")},

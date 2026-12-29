@@ -127,6 +127,10 @@ func findMachines(ctx context.Context, client API, add addFunc) error {
 					}
 					t := add("instance", i.InstanceId, i.VpcId, i.Tags)
 					t.busy = i.State != nil && i.State.Name == types.InstanceStateNameShuttingDown
+					// A machine that is stopped keeps its launch time, and a start sets a new one
+					if i.State != nil && i.State.Name == types.InstanceStateNameRunning {
+						t.RunningSince = aws.ToTime(i.LaunchTime)
+					}
 				}
 			}
 		})
