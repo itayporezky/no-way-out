@@ -83,7 +83,7 @@ test: init-tofu
         go test ./...
     fi
 
-# Test in Docker: the probe, the listener and its installation, SSH logins, and packages
+# Test in Docker: the probe, the company's website, SSH logins, the listener, packages, and an AI's way with a stand-in
 test-docker:
     test/docker/run.sh
     test/docker/company.sh
