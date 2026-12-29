@@ -6,8 +6,8 @@ email. After that, only `range-admin` changes it.
 
 | Role | Used by | May do | Session |
 |---|---|---|---|
-| `range-read` | owner | see EC2 settings and this project's buckets, roles and budget, and read data files | 1 hour |
-| `range-operator` | owner with MFA, later GitHub `main` | build and delete labs and images | 1 hour, GitHub 2 hours |
+| `range-read` | owner, GitHub `main` | see EC2 settings and this project's buckets, roles and budget, and read data files | 1 hour |
+| `range-operator` | owner with MFA, GitHub `main` | build and delete labs and images | 1 hour, GitHub 2 hours |
 | `range-admin` | owner with MFA | everything (bootstrap, control, listener) | 1 hour |
 
 `range-admin` is not limited. That is the price of never going back to root.

@@ -9,6 +9,23 @@ locals {
     Condition = local.recent_mfa
   }
 
+  # Empty until the repository exists and github_subject is set
+  github_main_branch = [
+    for arn in local.github_provider_arns : {
+      Sid       = "GithubMainBranch"
+      Effect    = "Allow"
+      Principal = { Federated = arn }
+      Action    = "sts:AssumeRoleWithWebIdentity"
+      # StringEquals, not StringLike: exactly one repository and branch
+      Condition = {
+        StringEquals = {
+          "${local.github_host}:aud" = "sts.amazonaws.com"
+          "${local.github_host}:sub" = var.github_subject
+        }
+      }
+    }
+  ]
+
   # Startup scripts often hold passwords, and "Describe" calls can read those of
   # the older machines in this account. Matches when the project tag is missing.
   deny_other_user_data = [
@@ -44,12 +61,14 @@ resource "aws_iam_role" "read" {
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [{
+    # GitHub needs this role for 'range audit', which reads the baseline. The operator
+    # may not: whoever can leave something behind must not decide what is normal.
+    Statement = concat([{
       Sid       = "Owner"
       Effect    = "Allow"
       Principal = { AWS = aws_iam_user.owner.arn }
       Action    = "sts:AssumeRole"
-    }]
+    }], local.github_main_branch)
   })
 }
 
@@ -158,23 +177,8 @@ resource "aws_iam_role" "operator" {
   max_session_duration = 7200
 
   assume_role_policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = concat([local.owner_with_mfa], [
-      # Empty until the repository exists and github_subject is set
-      for arn in local.github_provider_arns : {
-        Sid       = "GithubMainBranch"
-        Effect    = "Allow"
-        Principal = { Federated = arn }
-        Action    = "sts:AssumeRoleWithWebIdentity"
-        # StringEquals, not StringLike: exactly one repository and branch
-        Condition = {
-          StringEquals = {
-            "${local.github_host}:aud" = "sts.amazonaws.com"
-            "${local.github_host}:sub" = var.github_subject
-          }
-        }
-      }
-    ])
+    Version   = "2012-10-17"
+    Statement = concat([local.owner_with_mfa], local.github_main_branch)
   })
 }
 

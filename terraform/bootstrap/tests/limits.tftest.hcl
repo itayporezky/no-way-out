@@ -214,14 +214,21 @@ run "with_a_repository" {
   }
 
   assert {
-    condition = [
-      for s in jsondecode(aws_iam_role.operator.assume_role_policy).Statement :
-      s.Condition.StringEquals if s.Action == "sts:AssumeRoleWithWebIdentity"
-      ] == [{
-        "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
-        "token.actions.githubusercontent.com:sub" = "repo:example@1/no-way-out@2:ref:refs/heads/main"
-    }]
+    condition = alltrue([
+      for role in [aws_iam_role.operator, aws_iam_role.read] : [
+        for s in jsondecode(role.assume_role_policy).Statement :
+        s.Condition.StringEquals if s.Action == "sts:AssumeRoleWithWebIdentity"
+        ] == [{
+          "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
+          "token.actions.githubusercontent.com:sub" = "repo:example@1/no-way-out@2:ref:refs/heads/main"
+      }]
+    ])
     error_message = "GitHub must match one exact subject and audience."
+  }
+
+  assert {
+    condition     = !strcontains(aws_iam_role.admin.assume_role_policy, "AssumeRoleWithWebIdentity")
+    error_message = "GitHub must never become range-admin."
   }
 }
 
