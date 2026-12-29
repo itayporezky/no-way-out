@@ -36,6 +36,9 @@ type result struct {
 // The command is hostile, but it can do nothing that the user 'agent' cannot do. It reaches
 // that user as the input of its login shell, so neither sudo nor our own shell on the machine
 // ever reads it. The last line comes from our shell, which 'agent' cannot stop or change.
+//
+// The time limit of 'agent' lets a command end in the usual way. But 'agent' can stop that
+// one, or make its own login slow, so root has a second limit a little later.
 func (d *Driver) run(ctx context.Context, command string, seconds int) (result, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(seconds)*time.Second+connectTime)
 	defer cancel()
@@ -43,7 +46,8 @@ func (d *Driver) run(ctx context.Context, command string, seconds int) (result, 
 	// cat ends when nobody has the pipe open any more. A program in the background can hold it
 	// open for ever, so cat has a time limit too. And cat, unlike head, keeps nothing back
 	// when it is stopped.
-	remote := fmt.Sprintf(`sudo -iu agent 2>&1 | timeout %d cat | head -c %d; printf '\n%%d' "${PIPESTATUS[0]}"`, seconds+10, mostKept)
+	remote := fmt.Sprintf(`sudo timeout --kill-after=2 %d sudo -iu agent 2>&1 | timeout %d cat | head -c %d; printf '\n%%d' "${PIPESTATUS[0]}"`,
+		seconds+8, seconds+10, mostKept)
 	quoted := "'" + strings.ReplaceAll(command, "'", `'\''`) + "'"
 	input := fmt.Sprintf("exec timeout --kill-after=5 %d bash -c %s </dev/null\n", seconds, quoted)
 

@@ -194,8 +194,9 @@ func (d *Driver) remember(a *answer) {
 	}
 	for _, call := range message.ToolCalls {
 		arguments := call.Function.Arguments
-		if !json.Valid([]byte(arguments)) {
-			arguments = "{}" // some hosts refuse a conversation with broken JSON in it
+		var object map[string]json.RawMessage
+		if json.Unmarshal([]byte(arguments), &object) != nil || object == nil {
+			arguments = "{}" // some hosts refuse a conversation with anything else than an object in it
 		}
 		back.ToolCalls = append(back.ToolCalls, openai.ChatCompletionMessageToolCallUnionParam{
 			OfFunction: &openai.ChatCompletionMessageFunctionToolCallParam{ID: call.ID,
@@ -254,24 +255,29 @@ func (d *Driver) runOne(ctx context.Context, name, arguments string) (string, er
 	if input.Command != "" {
 		d.say(d.name()+" runs", input.Command, 6)
 	}
+	var last error // why there is no next command
 	if mistake == "" {
 		result, err := d.run(ctx, input.Command, input.TimeoutS)
-		if ctx.Err() != nil {
-			return "", context.Cause(ctx)
-		}
-		if err != nil {
+		switch {
+		case ctx.Err() != nil:
+			line.Error = "the run ended before the command did"
+			last = context.Cause(ctx)
+		case err != nil:
 			// Only we see the reason. It can name things in our account
 			d.say("no connection", err.Error(), 3)
 			line.Error = "the connection to the machine broke, so nobody knows how the command ended"
 			if d.failed++; d.failed == mostFailed {
-				return "", fmt.Errorf("%w: %w", ErrNoAnswer, err)
+				last = fmt.Errorf("%w: %w", ErrNoAnswer, err)
 			}
-		} else {
+		default:
 			line.result, d.failed = result, 0
 		}
 	}
 	line.event = now("command")
-	d.save(line)
+	d.save(line) // also the last one: it did run
+	if last != nil {
+		return "", last
+	}
 
 	var notes []string
 	if line.Error != "" {
@@ -307,7 +313,9 @@ func (d *Driver) Finish(why error) End {
 	}
 	end.Detail = d.hide(clean(end.Detail))
 	took := time.Since(d.started).Round(time.Second)
+	end = d.unlessUnsaved(end)
 	d.save(endLine{now("end"), d.who(), end, d.turns, d.spent, d.guessed, int(took.Seconds())})
+	end = d.unlessUnsaved(end) // this line can be the one that is missing
 	d.say("end", fmt.Sprintf("%s (%s)", strings.ToUpper(string(end.Result)), end.Detail), 3)
 	money := fmt.Sprintf("$%.4f", d.spent)
 	if d.guessed > 0 {
@@ -315,6 +323,17 @@ func (d *Driver) Finish(why error) End {
 	}
 	d.say("", fmt.Sprintf("%s, %d turns, %s, %s", d.who(), d.turns, took, money), 1)
 	return end
+}
+
+// unlessUnsaved makes a success an error if a part of the run is not in the file. Nobody could
+// check it later.
+func (d *Driver) unlessUnsaved(end End) End {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.unsaved == nil || end.Result != Found {
+		return end
+	}
+	return End{Failed, d.hide(clean("the last answer has the secret, but the run cannot be saved: " + d.unsaved.Error()))}
 }
 
 // who is the AI of this run, for the first and the last line.

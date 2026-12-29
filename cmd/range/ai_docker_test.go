@@ -66,13 +66,13 @@ func TestAIInDocker(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker.Cache = t.TempDir()
-	worker.Sources = imports.Sources{Index: services.URL + "/simple/", Files: services.URL + "/files/", OSV: services.URL + "/"}
+	worker.Sources = imports.Sources{Index: services.URL + "/simple/", Files: services.URL + "/files/", OSV: services.URL + "/", Network: "host"}
 	if err := worker.Prepare(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 
 	t.Setenv("OPENAI_BASE_URL", startStandIn(t))
-	api, err := driver.Connect("no such file")
+	api, err := driver.Connect("", "no such file")
 	if err != nil {
 		t.Fatal(err)
 	}

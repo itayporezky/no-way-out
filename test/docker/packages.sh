@@ -87,5 +87,5 @@ export PACKAGES_BOX=$packages PACKAGES_ADDRESS=$address PACKAGES_AI=$ai PACKAGES
 PATH=$work/bin:$PATH go test -count=1 -v -run '^TestPackages' ./cmd/range
 
 # The commands of 'range ai', and then the whole way with a stand-in for the AI
-go test -count=1 -v -run '^TestCommandsInDocker$' ./internal/driver
+go test -count=1 -v -run 'InDocker$' ./internal/driver
 PATH=$work/bin:$PATH go test -count=1 -v -run '^TestAIInDocker$' ./cmd/range

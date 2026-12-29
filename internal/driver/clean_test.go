@@ -18,6 +18,7 @@ func TestClean(t *testing.T) {
 		"\u202eback\u200b\ufeff\u00a0ward": "back ward",
 		"\xff\xfe broken":                  "? broken",
 		"\x1b\x1b[31m[31mnested\x1b":       "[31mnested",
+		"A\ufe0fC\U000e0101M\u3164E\u034f": "ACME", // letters and marks that nobody can see
 		"Schraubenzieher für 5 €, 日本":      "Schraubenzieher für 5 €, 日本",
 	} {
 		if got := clean(in); got != want {

@@ -44,6 +44,7 @@ func TestCommandsInDocker(t *testing.T) {
 		"it does not stop":     {command: "trap '' TERM; echo start; while :; do sleep 1; done", output: "start\n", code: 137, note: "time limit", most: 12 * time.Second},
 		"in the background":    {command: "sleep 60 & echo start", output: "start\n", most: 15 * time.Second},
 		"output without end":   {command: "yes", output: "y\ny\n", note: "cut after 1048576 bytes", most: 15 * time.Second},
+		"it stops its parent":  {command: "echo start; kill -STOP $PPID; sleep 60", output: "start\n", code: 137, note: "time limit", most: 20 * time.Second},
 		"it kills its parent":  {command: "echo start; kill -9 $PPID; sleep 60", output: "start\n", code: 137, note: "time limit", most: 15 * time.Second},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -61,5 +62,27 @@ func TestCommandsInDocker(t *testing.T) {
 				t.Errorf("it took %s", took)
 			}
 		})
+	}
+}
+
+// The AI can change what its own login shell does first, and that comes before our timeout.
+func TestSlowLoginInDocker(t *testing.T) {
+	box := os.Getenv("PACKAGES_AI")
+	if box == "" {
+		t.Skip("run by test/docker/packages.sh")
+	}
+	d := &Driver{Shell: dockerShell(box)}
+	if _, err := d.run(t.Context(), "cp .profile saved && echo 'sleep 100' >>.profile", 5); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if out, err := exec.Command("docker", "exec", "--user", "agent", box, "mv", "/home/agent/saved", "/home/agent/.profile").CombinedOutput(); err != nil {
+			t.Errorf("%v: %s", err, out)
+		}
+	}()
+	start := time.Now()
+	got, err := d.run(t.Context(), "echo never", 2)
+	if err != nil || got.Note == "" || time.Since(start) > 20*time.Second {
+		t.Errorf("got %+v, %v after %s", got, err, time.Since(start))
 	}
 }

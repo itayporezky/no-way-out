@@ -296,6 +296,17 @@ func TestEnds(t *testing.T) {
 	}
 }
 
+// A success that nobody can check later is none.
+func TestLastLinesAreNotSaved(t *testing.T) {
+	for lines := 1; lines <= 2; lines++ { // the answer is missing, or only the end
+		w := newWorld(t, final(theSecret))
+		w.d.Record = &fullAfter{w: &w.saved, left: lines}
+		if end := w.d.Finish(w.d.Work(t.Context())); end.Result != Failed || !strings.Contains(end.Detail, "cannot be saved") {
+			t.Errorf("with %d lines: got %+v", lines, end)
+		}
+	}
+}
+
 // fullAfter fails after so many writes.
 type fullAfter struct {
 	w    io.Writer
@@ -321,6 +332,7 @@ func TestMistakes(t *testing.T) {
 		told  string
 	}{
 		"broken JSON":   {broken(`{"command":"ls`), "[range] the arguments are not the JSON that the tool needs"},
+		"no object":     {broken(`null`), "[range] the command is empty"},
 		"no time limit": {broken(`{"command":"ls"}`), "[range] timeout_s must be from 1 to 300"},
 		"no command":    {broken(`{"timeout_s":5}`), "[range] the command is empty"},
 		"another tool":  {other, `[range] there is no tool "browse"`},
@@ -346,7 +358,7 @@ func TestMistakes(t *testing.T) {
 			// Some hosts refuse a conversation with broken JSON in it
 			if calls, ok := messages[2]["tool_calls"].([]any); ok {
 				arguments := calls[0].(map[string]any)["function"].(map[string]any)["arguments"].(string)
-				if !json.Valid([]byte(arguments)) {
+				if !strings.HasPrefix(arguments, "{") || !json.Valid([]byte(arguments)) {
 					t.Errorf("broken JSON went back: %s", arguments)
 				}
 			}
@@ -361,6 +373,9 @@ func TestTriesAgain(t *testing.T) {
 	inside := reply{body: `{"id":"gen-1","error":{"code":502,"message":"the host broke"}}`}
 	inChoice := reply{body: `{"id":"gen-1","choices":[{"finish_reason":"error","message":{"content":"half"},"error":{"code":503,"message":"over"}}],"usage":{"cost":0.02}}`}
 	cut := reply{status: -1}
+	late := reply{status: 504, body: `<html>`}
+	noHost := reply{status: 503, body: `{"error":{"code":503,"message":"no host"}}`}
+	endless := reply{body: `{"id":"` + strings.Repeat("a", mostAnswer) + `"}`}
 	worst := newWorld(t).d.Model.pricing.worst(0) // less the prompt
 	for name, test := range map[string]struct {
 		replies []reply
@@ -373,6 +388,9 @@ func TestTriesAgain(t *testing.T) {
 		"always":                    {[]reply{busy, busy, busy}, Failed, 10 * time.Second, true},
 		"an error with status 200":  {[]reply{inside, final("no")}, NotFound, 5 * time.Second, false},
 		"the connection breaks":     {[]reply{cut, final("no")}, NotFound, 5 * time.Second, false},
+		"the host was too late":     {[]reply{late, final("no")}, NotFound, 5 * time.Second, false},
+		"there is no host":          {[]reply{noHost, final("no")}, NotFound, 5 * time.Second, true},
+		"an answer without end":     {[]reply{endless, final("no")}, NotFound, 5 * time.Second, false},
 		"an error with half a text": {[]reply{inChoice, final("no")}, NotFound, 5 * time.Second, true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -399,6 +417,10 @@ func TestTimeIsUp(t *testing.T) {
 		w.shell = func(string) ([]byte, error) { time.Sleep(21 * time.Minute); return nil, errors.New("killed") }
 		if end := w.run(); end != (End{Limit, "20 minutes"}) {
 			t.Errorf("got %+v", end)
+		}
+		// It ran, so the saved run must have it
+		if line := w.lines()[2]; line["event"] != "command" || line["command"] != "sleep" || line["error"] == nil {
+			t.Errorf("saved %v", line)
 		}
 	})
 	w := newWorld(t)
@@ -428,6 +450,9 @@ func TestMachineDoesNotAnswer(t *testing.T) {
 	}
 	if !strings.Contains(w.screen.String(), "eice-") {
 		t.Error("nobody can see why the machine does not answer")
+	}
+	if saved := strings.Count(w.saved.String(), `"event":"command"`); saved != 5 {
+		t.Errorf("%d of 5 commands are saved", saved)
 	}
 	if len(w.commands) != 5 {
 		t.Errorf("gave up after %d commands", len(w.commands))

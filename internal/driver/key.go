@@ -14,14 +14,15 @@ const keyName = "OPENROUTER_API_KEY"
 
 var keyPattern = regexp.MustCompile(`^[!-~]+$`) // one word
 
-// readKey takes the key from the environment, or else from a line of envFile. No error has a
-// part of the key or of the file in it.
-func readKey(envFile string) (string, error) {
-	key := strings.TrimSpace(os.Getenv(keyName))
-	// No program that we start needs it, and ssh, docker and aws would inherit it
-	if err := os.Unsetenv(keyName); err != nil {
-		return "", err
-	}
+// TakeKey takes the key out of the environment, and returns it or "". It must come before we
+// start any program: none of them needs the key, and git, ssh, docker and aws would inherit it.
+func TakeKey() (string, error) {
+	return strings.TrimSpace(os.Getenv(keyName)), os.Unsetenv(keyName)
+}
+
+// readKey returns the key from the environment if there was one, or else from a line of
+// envFile. No error has a part of the key or of the file in it.
+func readKey(key, envFile string) (string, error) {
 	if key == "" {
 		var err error
 		if key, err = keyFromFile(envFile); err != nil {

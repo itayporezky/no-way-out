@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/itayporezky/no-way-out/internal/driver"
 	"github.com/itayporezky/no-way-out/internal/lock"
 )
 
@@ -76,6 +77,11 @@ func run(ctx context.Context, args []string) error {
 		return badInput("no command given\n\n%s", usage)
 	}
 	name, args := args[0], args[1:]
+	// For every command, because all of them start programs
+	key, err := driver.TakeKey()
+	if err != nil {
+		return err
+	}
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	flags.SetOutput(io.Discard) // the error comes back to us, so do not print it twice
 
@@ -142,7 +148,7 @@ func run(ctx context.Context, args []string) error {
 		ctx, stop := catchCtrlC(ctx)
 		defer stop()
 		if name == "ai" {
-			return letAIWork(ctx, words[0], model)
+			return letAIWork(ctx, words[0], model, key)
 		}
 		return importPackages(ctx, words[0])
 

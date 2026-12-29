@@ -46,6 +46,34 @@ func TestNotFoundIsOneLine(t *testing.T) {
 	}
 }
 
+// All commands start programs, and none of those may inherit the key.
+func TestEveryCommandHidesTheKey(t *testing.T) {
+	t.Setenv("OPENROUTER_API_KEY", "not-a-real-key")
+	if err := run(t.Context(), []string{"no-such-command"}); err == nil {
+		t.Error("that is no command")
+	}
+	if _, there := os.LookupEnv("OPENROUTER_API_KEY"); there {
+		t.Error("the key is still in the environment")
+	}
+}
+
+func TestUsedBefore(t *testing.T) {
+	record, err := os.Create(filepath.Join(t.TempDir(), "ai.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = record.Close() }()
+	if usedBefore(record) {
+		t.Error("a new lab was used before")
+	}
+	if _, err := record.WriteString("{}\n"); err != nil {
+		t.Fatal(err)
+	}
+	if !usedBefore(record) {
+		t.Error("nobody noticed the run before")
+	}
+}
+
 type greeted []string
 
 func (g *greeted) Run(_ context.Context, address, _ string, _ []byte, _ int, command string) ([]byte, error) {

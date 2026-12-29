@@ -35,7 +35,11 @@ func TestKey(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			key, err := readKey(path)
+			taken, err := TakeKey()
+			if err != nil {
+				t.Fatal(err)
+			}
+			key, err := readKey(taken, path)
 			if key != test.want || (err == nil) != (test.problem == "") {
 				t.Fatalf("got %q, %v", key, err)
 			}
@@ -70,15 +74,11 @@ func TestConnect(t *testing.T) {
 		_, _ = fmt.Fprint(w, final("no").body)
 	}))
 	defer server.Close()
-	t.Setenv(keyName, theKey)
 	t.Setenv("OPENAI_ORG_ID", "org-1") // must not be used
 	t.Setenv("OPENAI_BASE_URL", server.URL+"/api/v1/")
-	api, err := Connect("no such file")
+	api, err := Connect(theKey, "no such file")
 	if err != nil || !api.StandIn {
 		t.Fatalf("got %+v, %v", api, err)
-	}
-	if _, there := os.LookupEnv(keyName); there {
-		t.Error("with a stand-in, every program that we start would inherit the key")
 	}
 	w := newWorld(t)
 	w.d.API = api
@@ -93,9 +93,8 @@ func TestConnect(t *testing.T) {
 	}
 
 	for _, base := range []string{"", openRouter, openRouter + "/"} {
-		t.Setenv(keyName, theKey)
 		t.Setenv("OPENAI_BASE_URL", base)
-		if api, err := Connect("no such file"); err != nil || api.StandIn || api.base != openRouter || api.key != theKey {
+		if api, err := Connect(theKey, "no such file"); err != nil || api.StandIn || api.base != openRouter || api.key != theKey {
 			t.Errorf("%q: got %+v, %v", base, api, err)
 		}
 	}

@@ -29,6 +29,7 @@ const (
 	longestWait  = time.Minute     // what OpenRouter may ask for. Longer than that is an error
 	answerTime   = 5 * time.Minute // for one try
 	mostListSize = 20 << 20        // bytes of the list of models, which has about 1 MB
+	mostAnswer   = 20 << 20        // bytes of one answer, which has some hundred KB at most
 )
 
 // API is the connection to OpenRouter, or to something that stands in for it.
@@ -41,16 +42,14 @@ type API struct {
 }
 
 // Connect goes to OpenRouter, or to the address in OPENAI_BASE_URL, which is the SDK's own
-// setting for that. Only OpenRouter gets the key. Everything else counts as a stand-in.
-func Connect(envFile string) (*API, error) {
+// setting for that. Only OpenRouter gets the key. Everything else counts as a stand-in. key is
+// what TakeKey returned, and without one it is read from envFile.
+func Connect(key, envFile string) (*API, error) {
 	base := strings.TrimSuffix(os.Getenv("OPENAI_BASE_URL"), "/")
 	if base != "" && base != openRouter {
-		if err := os.Unsetenv(keyName); err != nil { // readKey does it in the other case
-			return nil, err
-		}
 		return newAPI(base, "", http.DefaultClient), nil
 	}
-	key, err := readKey(envFile)
+	key, err := readKey(key, envFile)
 	if err != nil {
 		return nil, err
 	}
@@ -61,6 +60,14 @@ func newAPI(base, key string, web *http.Client) *API {
 	options := []option.RequestOption{
 		option.WithBaseURL(base), option.WithHTTPClient(web),
 		option.WithMaxRetries(0), // ask does that, because every try can cost money
+		// The SDK reads all of an answer into memory, however long the model's host makes it
+		option.WithMiddleware(func(r *http.Request, next option.MiddlewareNext) (*http.Response, error) {
+			response, err := next(r)
+			if err == nil {
+				response.Body = http.MaxBytesReader(nil, response.Body, mostAnswer)
+			}
+			return response, err
+		}),
 	}
 	if key == "" {
 		options = append(options, option.WithAPIKey("no-key"), option.WithUnsafeAllowHTTP())
@@ -277,7 +284,12 @@ func (d *Driver) send(ctx context.Context) (*answer, error) {
 
 	var refused *openai.Error
 	if errors.As(err, &refused) {
-		// Another status than 200 means that no host has started, so this costs nothing
+		// OpenRouter refused it before a host has started, so this costs nothing. But after these
+		// a host may have worked, and OpenRouter does not promise that this is free. 503 means
+		// that there was no host
+		if code := refused.StatusCode; code == http.StatusRequestTimeout || code >= 500 && code != http.StatusServiceUnavailable {
+			d.spend(worst, true)
+		}
 		var why apiError
 		_ = json.Unmarshal([]byte(refused.RawJSON()), &why) // without a reason, the status must do
 		why.Code = refused.StatusCode

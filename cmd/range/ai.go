@@ -22,13 +22,14 @@ const lastMinutes = 5 * time.Minute
 
 // letAIWork is the command 'range ai LAB_ID'. docs/ai.md has the design. It starts only after
 // the same checks as 'range imports', and does the work of that command too.
-func letAIWork(ctx context.Context, labID, model string) error {
+// key is what driver.TakeKey returned.
+func letAIWork(ctx context.Context, labID, model, key string) error {
 	files := &session{}
 	if err := files.findFiles(); err != nil {
 		return err
 	}
 	// First, because a missing key is quick to find
-	api, err := driver.Connect(filepath.Join(files.home, ".env"))
+	api, err := driver.Connect(key, filepath.Join(files.home, ".env"))
 	if err != nil {
 		return err
 	}
@@ -69,6 +70,9 @@ func letAIWork(ctx context.Context, labID, model string) error {
 	}
 	defer func() { _ = record.Close() }()
 	d.Record = record
+	if usedBefore(record) {
+		log("WARNING: an AI has already worked in this lab. This one can find its files, also the secret, so its result proves less")
+	}
 
 	stops, why := endOf(lab.expiresAt.Add(-lastMinutes), lab.ends, lab.loggedIn.Add(guest.Lasts))
 	last := driver.End{Result: driver.Limit, Detail: fmt.Sprintf("the lab is deleted in %s", lastMinutes)}
@@ -87,6 +91,13 @@ func letAIWork(ctx context.Context, labID, model string) error {
 		return notFound(end)
 	}
 	return nil
+}
+
+// usedBefore says if the saved run of a lab has something in it already. Nothing cleans the AI's
+// machine between two runs.
+func usedBefore(record *os.File) bool {
+	info, err := record.Stat()
+	return err != nil || info.Size() > 0
 }
 
 // notFound leaves out the detail, which the screen has already shown in a safe form. It can be a

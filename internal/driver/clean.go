@@ -21,6 +21,9 @@ func clean(text string) string {
 	text = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(text)
 	return strings.Map(func(r rune) rune {
 		switch {
+		// Letters and marks that nobody can see. IsPrint does not know that
+		case unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector):
+			return -1
 		case r == '\n' || r == '\t' || unicode.IsPrint(r):
 			return r
 		case unicode.Is(unicode.Zs, r): // odd kinds of spaces
