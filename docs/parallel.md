@@ -38,6 +38,8 @@ two labs can never have the same ones. Terraform has no variable for a range, on
 
 ### At most 9 labs
 
+This is for labs with two machines:
+
 | Limit | Allowed | One lab | 9 labs | Rest |
 |---|---|---|---|---|
 | Connections through one endpoint, fixed by AWS | 20 | 2, one for each machine | 18 | 2, to look into a lab by hand |
@@ -49,8 +51,9 @@ rounds with 9 slots, and need three with 8. [The listener](listener.md#how-many-
 kept up with nine.
 
 A machine uses one connection at a time. One `range` process never has more than 18 open:
-number 19 waits (`internal/guest`). Labs with more than two machines are therefore slower, not
-refused. Two `range` processes cannot count each other's connections, so do not run two big ones.
+number 19 waits (`internal/guest`). So `range test` runs fewer labs at once if they have more machines:
+six with three machines, such as the demo lab with its [package server](packages.md), and four with
+four. Two `range` processes cannot count each other's connections, so do not run two big ones.
 
 ## The hub
 

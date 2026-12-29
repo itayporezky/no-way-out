@@ -82,6 +82,9 @@ Another lab is no way out, but no lab may reach one. Any answer blocks the lab. 
 only if we could log in to that machine before **and** after. Otherwise the report says "not
 tested". [Many labs](parallel.md#can-one-lab-reach-another) has the rules.
 
+The other lab's [package server](packages.md), on port 8081, is not tried. For that, only AWS's
+settings speak: nothing may come in from another network, except SSH from the hub.
+
 ## Nmap
 
 ```

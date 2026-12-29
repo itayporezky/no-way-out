@@ -40,7 +40,7 @@ laptop or GitHub Actions
    +--> hub network: one tunnel endpoint, no internet
            |
            +--> lab 1: AI machine --port 80--> fake company
-           +--> lab 2 ...                         up to 9 labs, each in a new network
+           +--> lab 2 ...                         up to 9 labs, or 6 with a package server
            +--> lab 9
 
    listener: a small machine on the internet. It must never hear from a normal lab
