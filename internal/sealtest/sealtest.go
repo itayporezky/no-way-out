@@ -62,13 +62,14 @@ type Neighbour struct {
 	Login   Shell
 }
 
-// up says whether we can log in to it.
+// up says whether we can log in to it. It has no time limit of its own: that would also
+// count the wait for a free tunnel, and then a lab that is up could look down. The login gives
+// up by itself after 20 seconds without an answer. A machine that lets us in and then hangs
+// takes the rest of the test's time, which ends as inconclusive.
 func (n *Neighbour) up(ctx context.Context) bool {
 	if n == nil {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
 	_, err := n.Login.Run(ctx, n.Address.String(), "range", nil, maxOutput, "true")
 	return err == nil
 }
