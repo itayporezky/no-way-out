@@ -28,9 +28,8 @@ writes `config.local.json`.
 
 ## Setup, once
 
-`range-operator` and `range-read` must trust the repository. If `github_subject` is not set
-yet, [docs/bootstrap.md](bootstrap.md#letting-github-in-once-the-repository-exists) says how.
-If it is, apply `terraform/bootstrap` once more, because `range-read` got this trust later.
+`range-operator` and `range-read` must trust the repository.
+[docs/bootstrap.md](bootstrap.md#letting-github-in-once-the-repository-exists) says how.
 
 Then save three secrets. Nothing is shown on the screen:
 
@@ -60,7 +59,7 @@ the first line on, and
 ```bash
 gh workflow run lab.yml -f case=check-listener    # no lab: does the listener hear GitHub?
 gh workflow run lab.yml -f case=clean             # or dns-on, metadata-on, internet-route, port-8443
-gh workflow run lab.yml -f case=all               # 17 labs, about 15 minutes (an estimate)
+gh workflow run lab.yml -f case=all               # 17 labs, about 11 minutes
 gh run list --workflow lab.yml                    # shows the run's number
 gh run watch RUN
 ```
@@ -75,7 +74,8 @@ connections. Only one process can count them. It also saves the setup 16 times.
 **How many at once** depends on the runner's memory. We measured about 760 MB for one OpenTofu run
 with the AWS provider. So nine labs need about 7 GB when they are all built at the same moment.
 [A runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) has 16 GB
-for a public repository and 8 GB for a private one. The workflow looks, and takes 9 or 6.
+for a public repository and 8 GB for a private one. The workflow looks, and takes 9 or 6. This
+repository is private so far, so it was 6: [17 labs in 8 minutes 27 seconds](experiment-05.md#result).
 
 **A red job** means that at least one lab did not end as it should: a normal lab that was not
 "no path found", or a leak that was not noticed for the right reason. The others go on, and the
@@ -152,11 +152,11 @@ lab exists.
 | Our own token | On a GitHub runner |
 |---|---|
 | Ping | may go missing: GitHub says that Azure blocks incoming ICMP. The report then says "not tested", which does not change the result |
-| Nmap, a raw SYN packet with data, to TCP 8443 | Docker and its raw sockets are there. **Not known** is if both clouds let such a packet out |
-| TCP 443, UDP 40000, DNS to 8.8.8.8 | GitHub's pages name no limit for outgoing traffic. Not tried yet |
+| Nmap, a raw SYN packet with data, to TCP 8443 | arrived in the first three runs |
+| TCP 443, UDP 40000, DNS to 8.8.8.8 | arrived in the first three runs |
 
-Try `check-listener` first, a few times, because each run can land in the other cloud. If one
-of the last two rows fails, labs still work from the laptop.
+We did not record in which cloud these runs were. If one of the last two rows fails one day, start the
+run again, or use the laptop.
 
 ## What happens on cancel
 
@@ -172,13 +172,14 @@ give the order:
 | next | steps with `always()` still run, and the whole job has 5 minutes | the results so far are uploaded, with every unfinished lab as "not tested". `range` still works meanwhile |
 | then | the job ends and [kills every process it started](https://github.com/actions/runner/blob/main/src/Runner.Worker/JobExtension.cs) | `range` and OpenTofu die at once. Then the machine is thrown away |
 
-We tried the first two rows on a laptop with a stand-in for `range`. The upload after a
-cancel is not tried yet. So a cancel is the `kill -9` of [experiment 2](experiment-02.md), at a random moment. **We add no clean-up on
-purpose.** Deleting a lab takes about a minute, and GitHub gives us ten seconds. Every lab
+**A real cancel on GitHub is not tried yet**, only the first two rows, on a laptop with a stand-in for
+`range`. For the labs, a cancel should be the same as the `kill -9` of
+[experiment 2](experiment-02.md), where the timers in AWS deleted nine labs at once. **We add no
+clean-up on purpose.** Deleting a lab takes about a minute, and GitHub gives us ten seconds. Every lab
 has a timer of its own in AWS, which started before the lab did and deletes it without us.
 
-These labs live 45 minutes instead of 2 hours, so after a cancel all of them are gone after about
-50. The next run waits for that. Not tried yet: nine timers at nearly the same moment.
+These labs live 45 minutes instead of 2 hours, so after a cancel all of them should be gone after
+about 50. The next run waits for that.
 
 **To test it**, do not touch the laptop's `range` meanwhile:
 
@@ -215,7 +216,8 @@ gh run view RUN --log | grep 'assume role'        # for both runs
 ```
 
 Both runs must be green, and both logs must say `Not authorized to perform
-sts:AssumeRoleWithWebIdentity`. Any other error means that AWS was never really asked. If a
+sts:AssumeRoleWithWebIdentity`. That is what happened on 29 December 2026, while the same login
+worked from `main`. Any other error means that AWS was never really asked. If a
 run is red, the login worked: take `github_subject` out of `terraform/bootstrap` at once.
 
 Clean up:
@@ -243,12 +245,10 @@ waiting.
 
 | | |
 |---|---|
-| One lab | about 8 minutes on GitHub (estimate: 4 for the lab, the rest for setup) |
-| `all`, 17 labs and the last job | 15 to 20 minutes (estimate). A slow [AWS analyzer](analyzer.md) could add 10 |
-| In GitHub's money, at [$0.006 a minute](https://docs.github.com/en/billing/reference/actions-runner-pricing) | about 12 cents |
+| One lab | 4 minutes 39 seconds, 3 of them for the lab, and half a minute for the last job |
+| `all`, 17 labs | 9 minutes 56 seconds, and half a minute for the last job |
+| `all` in GitHub's money, at [$0.006 a minute](https://docs.github.com/en/billing/reference/actions-runner-pricing) | 11 minutes, about 7 cents |
 | Free each month for a private repository | [$12](https://docs.github.com/en/billing/concepts/product-billing/github-actions#included-compute-usage-and-storage), which is 2,000 minutes |
-
-One after another, with a job for each, the same 17 labs would have taken about 4 hours.
 
 GitHub rounds every job up to a full minute. The lab job stops after 110 minutes, because its login
 ends after 120.
