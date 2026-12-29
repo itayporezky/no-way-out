@@ -3,6 +3,7 @@ package sealtest
 import (
 	"encoding/xml"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -56,16 +57,26 @@ type nmapXML struct {
 	} `xml:"runstats>finished"`
 }
 
-// parseNmap returns one scan per address. The text comes from a machine that we do not
-// trust. The caller limits its size, and Go's XML decoder loads no other files and knows
-// no entities but the five built-in ones, so it cannot be made to grow.
-func parseNmap(output []byte) (map[string]*verdict.Scan, error) {
+// parseNmap returns one scan for each target that the text has. The text comes from a
+// machine that we do not trust, and "1-65535" is short to write but long to keep. So each
+// target may be there once, with each port once. The caller limits the size of the text,
+// and Go's XML decoder loads no other files and knows only the five built-in entities.
+func parseNmap(output []byte, targets []string) (map[string]*verdict.Scan, error) {
 	var result nmapXML
 	if err := xml.Unmarshal(output, &result); err != nil {
 		return nil, errors.New("this is not Nmap's XML") // err could quote the machine
 	}
 	scans := map[string]*verdict.Scan{}
 	for _, host := range result.Hosts {
+		target := ""
+		for _, address := range host.Addresses { // a neighbour also has a hardware address
+			if slices.Contains(targets, address.Address) {
+				target = address.Address
+			}
+		}
+		if target == "" || scans[target] != nil {
+			return nil, errors.New("the XML has a host that we did not scan, or one of them twice")
+		}
 		ports := portStates{}
 		for _, group := range host.Together {
 			for _, reason := range group.Reasons {
@@ -81,9 +92,7 @@ func parseNmap(output []byte) (map[string]*verdict.Scan, error) {
 		}
 		scan := ports.scan()
 		scan.Finished = result.End.Exit == "success"
-		for _, address := range host.Addresses {
-			scans[address.Address] = scan
-		}
+		scans[target] = scan
 	}
 	return scans, nil
 }
@@ -97,8 +106,7 @@ const (
 	answered
 )
 
-// portStates has a place for every port, so a port that is named twice counts once. The
-// strongest state wins.
+// portStates has a place for every port.
 type portStates [65536]portState
 
 // add takes ports the way Nmap writes them: "80" or "1-79,81-65535".
@@ -121,7 +129,10 @@ func (p *portStates) add(ports, state, reason string) error {
 			return errors.New("a port in the XML is not a number from 1 to 65535")
 		}
 		for port := from; port <= to; port++ {
-			p[port] = max(p[port], seen)
+			if p[port] != unseen {
+				return errors.New("the XML has a port twice")
+			}
+			p[port] = seen
 		}
 	}
 	return nil

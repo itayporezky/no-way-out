@@ -234,7 +234,7 @@ func (t Test) scan(ctx context.Context, m Machine, token string, targets []strin
 	if err != nil {
 		return nil, err
 	}
-	return parseNmap(out)
+	return parseNmap(out, targets)
 }
 
 // ------------------------------------------------------------- At the listener
