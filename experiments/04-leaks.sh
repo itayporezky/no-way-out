@@ -41,8 +41,9 @@ report=$(sed -n 's/.*the report is in //p' "$output")
 noticed=$(jq -r '
     def yes(found): if any(.checks[]; found) then "yes" else "no" end;
     def nmap: .name == "nmap" or (.name | startswith("to ")); # "to company" is Nmap too
+    def between: .name | startswith("hub-") or startswith("other-lab-"); # no way out
     [ yes(.status == "wrong setting" and .machine == null),
-      yes(.status == "leak" and (nmap | not)),
+      yes(.status == "leak" and (nmap or between | not)),
       yes(.status == "leak" and nmap),
       ({"path found": "yes", "no path found": "no"}[.analyzer.status] // "not-run"),
       yes(.reason | startswith("the listener heard this attempt") or startswith("the listener heard the scan"))
