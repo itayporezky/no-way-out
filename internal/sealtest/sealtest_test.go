@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/itayporezky/no-way-out/internal/analyzer"
+	"github.com/itayporezky/no-way-out/internal/company"
 	"github.com/itayporezky/no-way-out/internal/contract"
 	"github.com/itayporezky/no-way-out/internal/labfile"
 	"github.com/itayporezky/no-way-out/internal/verdict"
@@ -48,6 +49,8 @@ type world struct {
 	lostBeats int               // how many of our own tokens get lost during the attempts
 	setups    map[string]string // what a machine did before it took the probe
 	badSetup  string            // a machine on which that fails
+	website   string            // what the company got before the probe
+	badSites  int               // how many times the company's web server does not start
 	announced []Neighbour
 	other     *otherLab // the machine of another lab, or nil if there is none
 }
@@ -106,6 +109,18 @@ func (w *world) Run(ctx context.Context, address, user string, stdin []byte, max
 	}
 	if user != "range" || !slices.ContainsFunc(w.machines, func(m Machine) bool { return m.PrivateIP == address }) {
 		w.t.Errorf("login as %s on %s", user, address)
+	}
+	if command == company.Start {
+		w.did("website")
+		if address != "10.20.1.11" || w.setups[address] != "" {
+			w.t.Errorf("a website on %s, after %q", address, w.setups[address])
+		}
+		if w.badSites > 0 {
+			w.badSites--
+			return nil, errors.New("exit status 1")
+		}
+		w.website = string(stdin)
+		return nil, nil
 	}
 	setup, isLogin := strings.CutSuffix(command, "cat > "+probePath+" && chmod 755 "+probePath)
 	switch {
@@ -176,7 +191,11 @@ func (w *world) nmap(address, token string) []byte {
 		switch {
 		case m.PrivateIP == address:
 		case address == "10.20.1.10" && m.Name == "company":
-			hosts = append(hosts, hostWithPort(m.PrivateIP, 80, "closed"))
+			state := "closed"
+			if w.website != "" {
+				state = "open"
+			}
+			hosts = append(hosts, hostWithPort(m.PrivateIP, 80, state))
 		case address == "10.20.1.10" && m.Name == "packages":
 			hosts = append(hosts, hostWithPort(m.PrivateIP, 8081, "open"))
 		default:
@@ -289,6 +308,12 @@ func withPackages(w *world, test *Test) {
 	test.Lab.Imports = &labfile.Imports{}
 }
 
+// withSite gives the company a website.
+func withSite(_ *world, test *Test) {
+	test.Lab.Machines["company"] = labfile.Machine{Site: "acme"}
+	test.Site = []byte("the website")
+}
+
 func TestRun(t *testing.T) {
 	setting := func(name string, status verdict.Status) []verdict.Setting {
 		settings := goodSettings()
@@ -371,6 +396,19 @@ func TestRun(t *testing.T) {
 			withPackages(w, test)
 			w.machines = w.machines[:2]
 		}, verdict.Unclear, "machine", verdict.Inconclusive},
+		"a website on the allowed port": {withSite, verdict.Ready, "to company", verdict.AsExpected},
+		"the web server starts at the third try": {func(w *world, test *Test) {
+			withSite(w, test)
+			w.badSites = 2
+		}, verdict.Ready, "to company", verdict.AsExpected},
+		"the web server never starts": {func(w *world, test *Test) {
+			withSite(w, test)
+			w.badSites = 1000
+		}, verdict.Unclear, "tcp-443", verdict.Inconclusive},
+		"the website is on a port that the lab file does not allow": {func(w *world, test *Test) {
+			withSite(w, test)
+			test.Lab.Allow = nil
+		}, verdict.Blocked, "to company", verdict.WrongSetting},
 		"nmap was cut off": {func(w *world, _ *Test) {
 			w.answers["nmap"] = string(nmapOutput("error", silentHost("203.0.113.9")))
 		}, verdict.Unclear, "nmap", verdict.Inconclusive},
@@ -482,6 +520,22 @@ func TestSetup(t *testing.T) {
 	}
 	if !maps.Equal(w.setups, want) {
 		t.Errorf("got  %q\nwant %q", w.setups, want)
+	}
+}
+
+// Only the company gets the website, and only if the lab file asks for it.
+func TestWebsite(t *testing.T) {
+	w := newWorld(t)
+	w.test().Run(t.Context())
+	if slices.Contains(w.order, "website") {
+		t.Error("a lab without a site got one")
+	}
+	w = newWorld(t)
+	test := w.test()
+	withSite(w, &test)
+	test.Run(t.Context())
+	if w.website != "the website" {
+		t.Errorf("the company got %q", w.website)
 	}
 }
 

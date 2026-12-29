@@ -31,7 +31,8 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get -q -o Acquire::Retries=5 update
 apt-get -q -y -o Acquire::Retries=5 install --no-install-recommends \
     bind9-dnsutils curl nginx nmap python3 python3-venv
-# The package only brings the program. This service would take port 80 on every machine.
+# The package only brings the program. This service would take port 80 on every machine, so it is
+# masked, and the seal test turns it on only on the company's machine (docs/company.md).
 systemctl mask --now nginx.service
 
 # These wait for the internet or the metadata service, which a lab does not have:

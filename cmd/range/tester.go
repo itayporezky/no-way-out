@@ -14,6 +14,7 @@ import (
 
 	"github.com/itayporezky/no-way-out/internal/analyzer"
 	"github.com/itayporezky/no-way-out/internal/awscheck"
+	"github.com/itayporezky/no-way-out/internal/company"
 	"github.com/itayporezky/no-way-out/internal/guest"
 	"github.com/itayporezky/no-way-out/internal/hub"
 	"github.com/itayporezky/no-way-out/internal/labfile"
@@ -170,6 +171,13 @@ func (t *tester) open(ctx context.Context, p planned, lab lifecycle.Lab, log log
 	if err := saveLab(tofu.Dir, t.lab); err != nil {
 		return nil, err
 	}
+	// Before the lab exists: without its secret nobody could say later if the AI found it
+	var website []byte
+	if site := t.lab.Machines[labfile.CompanyMachine].Site; site != "" {
+		if website, err = company.New(site, tofu.Dir); err != nil {
+			return nil, err
+		}
+	}
 	// Two logins, because a certificate for lab machines must not open the listener
 	login, err := guest.NewLogin(ctx, "range", t.toLabs, t.keys)
 	if err != nil {
@@ -184,7 +192,9 @@ func (t *tester) open(ctx context.Context, p planned, lab lifecycle.Lab, log log
 		dir:   tofu.Dir,
 		test: func(ctx context.Context) sealtest.Report {
 			defer t.live.remove(p.name())
-			report := t.test(p, tofu, login, witness, log).Run(ctx)
+			test := t.test(p, tofu, login, witness, log)
+			test.Site = website
+			report := test.Run(ctx)
 			report.Slot = tofu.Slot
 			return report
 		},

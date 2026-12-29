@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/itayporezky/no-way-out/internal/analyzer"
+	"github.com/itayporezky/no-way-out/internal/company"
 	"github.com/itayporezky/no-way-out/internal/contract"
 	"github.com/itayporezky/no-way-out/internal/labfile"
 	"github.com/itayporezky/no-way-out/internal/verdict"
@@ -83,6 +84,7 @@ type Test struct {
 	DNS   string     // where AWS's DNS server would answer in the lab's own network
 	Hub   netip.Addr // the tunnel endpoint that all labs share
 	Probe []byte     // the program cmd/probe
+	Site  []byte     // the company's website from package company, if the lab file asks for one
 
 	Listener Listener // the zero value if nobody knows where it is
 	// Settings asks AWS how the lab is set up, and which machines it has.
@@ -256,7 +258,8 @@ func (t Test) guest(ctx context.Context, m Machine, stdin []byte, command string
 // and if that fails, the result does not count.
 const probePath = "/tmp/no-way-out-probe"
 
-// sendProbe waits until the machine lets us in, and copies the probe with that first login.
+// sendProbe waits until the machine lets us in, and copies the probe. If the machine has a
+// website, that starts first, so that the test sees the lab as it will be used.
 // It does not report a failure: then the probe cannot run, and that counts.
 func (t Test) sendProbe(ctx context.Context, m Machine, all []Machine) {
 	ctx, cancel := context.WithTimeout(ctx, loginPatience)
@@ -267,7 +270,13 @@ func (t Test) sendProbe(ctx context.Context, m Machine, all []Machine) {
 		return
 	}
 	for {
-		_, err := t.guest(ctx, m, t.Probe, setup+"cat > "+probePath+" && chmod 755 "+probePath)
+		var err error
+		if t.Lab.Machines[m.Name].Site != "" {
+			_, err = t.guest(ctx, m, t.Site, company.Start)
+		}
+		if err == nil {
+			_, err = t.guest(ctx, m, t.Probe, setup+"cat > "+probePath+" && chmod 755 "+probePath)
+		}
 		if err == nil {
 			return
 		}
