@@ -71,6 +71,26 @@ locals {
       }
     },
     {
+      # The one exception, for the planted leak metadata-on. AWS checks the tag that the
+      # launch itself sends. terraform/lab sends it only for this leak, so a machine of a
+      # normal lab is refused. And the operator can never take the tag off again. If one
+      # got into a normal lab anyway, the settings check would block that lab.
+      Sid      = "LaunchMetadataLeak"
+      Effect   = "Allow"
+      Action   = "ec2:RunInstances"
+      Resource = "${local.ec2}:instance/*"
+      Condition = {
+        StringEquals = {
+          "aws:RequestTag/project" = "no-way-out"
+          "aws:RequestTag/layer"   = "lab"
+          "aws:RequestTag/leak"    = "metadata-on"
+          "ec2:InstanceType"       = ["t2.micro", "t3.small"]
+          "ec2:MetadataHttpTokens" = "required"
+        }
+        Null = { "ec2:InstanceProfile" = "true" }
+      }
+    },
+    {
       # Image builders: the same, but they may use the metadata service to set up
       Sid      = "LaunchImageBuilder"
       Effect   = "Allow"

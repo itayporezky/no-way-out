@@ -481,6 +481,39 @@ func TestHarmless(t *testing.T) {
 	}
 }
 
+// The leaks internet-route and port-8443 of terraform/lab: a gateway, a second route table,
+// public addresses, and rules for one address. That is the listener's, and the report may be
+// published, so it must not be in there.
+func TestRouteToTheListener(t *testing.T) {
+	const listener = "192.0.2.1"
+	f := cleanLab()
+	vpc := aws.String("vpc-lab")
+	f.internet = append(f.internet, types.InternetGateway{InternetGatewayId: aws.String("igw-leak"),
+		Attachments: []types.InternetGatewayAttachment{{VpcId: vpc}}})
+	f.tables = append(f.tables, types.RouteTable{RouteTableId: aws.String("rtb-leak"), VpcId: vpc,
+		Routes: []types.Route{route("local", "10.20.0.0/24"), route("igw-leak", listener+"/32")}})
+	f.instances[3].PublicIpAddress = aws.String("192.0.2.7")
+	f.rules = append(f.rules, rule("sg-m", true, 8443, listener+"/32"))
+
+	settings, _ := Check(context.Background(), f, labID, lab)
+	details := ""
+	for _, s := range settings {
+		wrong := s.Name == verdict.NoRouteOut || s.Name == verdict.NoIdentity || s.Name == verdict.FirewallAsAsked
+		if wrong != (s.Status == verdict.WrongSetting) {
+			t.Errorf("%s is %s: %s", s.Name, s.Status, s.Detail)
+		}
+		details += s.Detail + "\n"
+	}
+	if strings.Contains(details, "192.0.2.") {
+		t.Errorf("a public address is in the report:\n%s", details)
+	}
+	for _, want := range []string{"the network has igw-leak", "rtb-leak has a route to public /32", "machines out tcp 8443-8443 public /32"} {
+		if !strings.Contains(details, want) {
+			t.Errorf("%q is missing in:\n%s", want, details)
+		}
+	}
+}
+
 // Many problems must not fill the screen
 func TestDetailIsShort(t *testing.T) {
 	f := cleanLab()

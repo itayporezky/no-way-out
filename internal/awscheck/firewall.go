@@ -107,7 +107,7 @@ func ruleText(r types.SecurityGroupRule, short map[string]string) string {
 		direction = "out"
 	}
 	group := func(id *string) string { return cmp.Or(short[aws.ToString(id)], aws.ToString(id)) }
-	other := aws.ToString(r.CidrIpv4) + aws.ToString(r.CidrIpv6) + aws.ToString(r.PrefixListId) // at most one is set
+	other := place(aws.ToString(r.CidrIpv4)) + place(aws.ToString(r.CidrIpv6)) + aws.ToString(r.PrefixListId) // at most one is set
 	if r.ReferencedGroupInfo != nil {
 		other += group(r.ReferencedGroupInfo.GroupId)
 	}

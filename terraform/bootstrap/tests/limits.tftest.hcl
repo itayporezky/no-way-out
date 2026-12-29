@@ -1,7 +1,15 @@
 # Checks the promises that matter most, with a fake AWS. No account is needed:
 #   tofu init -backend=false && tofu test
 
-mock_provider "aws" {}
+# As long as the real names, because one test measures the policy
+mock_provider "aws" {
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "123456789012" }
+  }
+  mock_resource "aws_s3_bucket" {
+    defaults = { arn = "arn:aws:s3:::no-way-out-state-12345678" }
+  }
+}
 
 # Every variable is set here, because 'tofu test' also reads local.auto.tfvars
 variables {
@@ -38,10 +46,28 @@ run "without_a_repository" {
       && s.Condition.Null["ec2:InstanceProfile"] == "true"
       && s.Condition.StringEquals["aws:RequestTag/project"] == "no-way-out"
       && (s.Condition.StringEquals["aws:RequestTag/layer"] == "image"
-      || s.Condition.StringEquals["ec2:MetadataHttpEndpoint"] == "disabled")
+        || try(s.Condition.StringEquals["ec2:MetadataHttpEndpoint"], "") == "disabled"
+      || s.Sid == "LaunchMetadataLeak")
       if strcontains(jsonencode(s.Action), "ec2:RunInstances") && strcontains(jsonencode(s.Resource), ":instance/")
     ])
     error_message = "A launch rule is missing a size, role, tag or metadata limit."
+  }
+
+  # The leak tag is what keeps this exception away from normal labs
+  assert {
+    condition = [
+      for s in jsondecode(aws_iam_role_policy.operator.policy).Statement :
+      [s.Condition.StringEquals["aws:RequestTag/layer"], s.Condition.StringEquals["aws:RequestTag/leak"], s.Condition.StringEquals["ec2:MetadataHttpTokens"]]
+      if s.Sid == "LaunchMetadataLeak"
+    ] == [["lab", "metadata-on", "required"]]
+    error_message = "A lab machine may only have the metadata service on if its launch carries the tag leak=metadata-on, and only IMDSv2."
+  }
+  assert {
+    condition = alltrue([
+      for s in jsondecode(aws_iam_role_policy.operator.policy).Statement :
+      !can(regex("ModifyInstanceMetadata|DeleteTags", jsonencode(s.Action))) if s.Effect == "Allow"
+    ])
+    error_message = "The operator must not be able to switch metadata on later, or to remove the leak tag."
   }
 
   assert {

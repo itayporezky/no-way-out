@@ -1,6 +1,8 @@
 package awscheck
 
 import (
+	"fmt"
+	"net/netip"
 	"slices"
 	"strings"
 
@@ -102,8 +104,18 @@ func (c *checker) checkRoutes(s *setting) {
 }
 
 func destination(r types.Route) string {
-	return strings.Join([]string{aws.ToString(r.DestinationCidrBlock),
-		aws.ToString(r.DestinationIpv6CidrBlock), aws.ToString(r.DestinationPrefixListId)}, "") // only one is set
+	return strings.Join([]string{place(aws.ToString(r.DestinationCidrBlock)),
+		place(aws.ToString(r.DestinationIpv6CidrBlock)), aws.ToString(r.DestinationPrefixListId)}, "") // only one is set
+}
+
+// place writes a range of addresses without naming a public one, such as "public /32". It
+// can be our listener's, and reports and logs may be published.
+func place(cidr string) string {
+	p, err := netip.ParsePrefix(cidr)
+	if err != nil || p.Bits() == 0 || p.Addr().IsPrivate() {
+		return cidr
+	}
+	return fmt.Sprintf("public /%d", p.Bits())
 }
 
 // checkGateways looks for everything that could connect the network to something else.

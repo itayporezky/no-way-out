@@ -182,7 +182,8 @@ func (c *checker) findNetwork(s *setting) bool {
 // ----------------------------------------------------------------- Results
 
 // A setting collects what speaks against it. The texts hold only IDs, sizes, ports and
-// error codes from AWS, never a tag or a message, so they are safe to print.
+// error codes from AWS, never a tag, a message or a public address (see place), so they
+// are safe to print.
 type setting struct {
 	name   string
 	good   string // the detail if nothing speaks against it
