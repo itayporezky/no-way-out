@@ -10,7 +10,8 @@ on:
         type: string
         required: true
 
-# Never next to a lab run (lab.yml). If one is running, cancel it first.
+# Never next to a lab run (lab.yml). If one is running, cancel it first: its labs stay, and
+# this deletes them.
 concurrency:
   group: aws
 
