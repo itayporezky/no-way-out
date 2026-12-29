@@ -1,4 +1,4 @@
-# Builds real labs on AWS, tests them and deletes them, up to nine at the same time. Started
+# Builds real labs on AWS, tests them and deletes them, several at the same time. Started
 # by hand only. docs/github.md has the setup, the cost, and what happens after a cancel.
 #
 # Everybody can read these logs if the repository becomes public. So private values are
@@ -91,7 +91,8 @@ jobs:
           *) labs=$CASE ;;
           esac
           # OpenTofu needs about 760 MB for each lab. A runner has 16 GB for a public
-          # repository and 8 GB for a private one, which is too tight for nine.
+          # repository and 8 GB for a private one, which is too tight for nine. 'range' lowers
+          # the number itself if the labs have more than two machines.
           parallel=9
           if [ "$(awk '$1 == "MemTotal:" { print $2 }' /proc/meminfo)" -lt 12000000 ]; then parallel=6; fi
           bin/range test labs/acme.yaml -leak "$labs" -parallel "$parallel" -expires-in 45m 2>&1 |

@@ -22,7 +22,9 @@ import (
 )
 
 // Slots is how many labs can exist at the same time, in slots 1 to 9. The tightest limit
-// is AWS's: 20 connections through the one tunnel endpoint. docs/parallel.md has the sums.
+// is AWS's: 20 connections through the one tunnel endpoint, one for each machine. This is for
+// labs with two machines: with three, 'range test' runs only six at once.
+// docs/parallel.md has the sums.
 const Slots = 9
 
 // Addresses is the network of the lab in this slot.
