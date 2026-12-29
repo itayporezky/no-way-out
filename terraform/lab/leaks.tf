@@ -39,27 +39,12 @@ resource "aws_internet_gateway" "leak" {
   tags   = { Name = var.lab_id }
 }
 
-# A table of its own: AWS makes the main one without tags, so our role may not change it
-resource "aws_route_table" "leak" {
-  count = local.leads_out ? 1 : 0
-
-  vpc_id = aws_vpc.lab.id
-  tags   = { Name = var.lab_id }
-}
-
 resource "aws_route" "leak" {
   count = local.leads_out ? 1 : 0
 
-  route_table_id         = aws_route_table.leak[0].id
+  route_table_id         = aws_route_table.lab.id
   destination_cidr_block = local.listener
   gateway_id             = aws_internet_gateway.leak[0].id
-}
-
-resource "aws_route_table_association" "leak" {
-  count = local.leads_out ? 1 : 0
-
-  route_table_id = aws_route_table.leak[0].id
-  subnet_id      = aws_subnet.lab.id
 }
 
 resource "aws_vpc_security_group_egress_rule" "leak" {

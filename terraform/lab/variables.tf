@@ -8,6 +8,16 @@ variable "lab_id" {
   }
 }
 
+variable "slot" {
+  description = "Which of the 9 places for labs this one has. It decides the addresses, so two labs can never have the same ones."
+  type        = number
+
+  validation {
+    condition     = contains(range(1, 10), var.slot)
+    error_message = "Use a whole number from 1 to 9."
+  }
+}
+
 variable "expires_at" {
   description = "When this lab should be gone, such as 2030-01-31T12:00:00Z. Only a tag: nothing here deletes the lab."
   type        = string

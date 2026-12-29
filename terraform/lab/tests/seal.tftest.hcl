@@ -7,16 +7,33 @@ mock_provider "aws" {}
 # The fake AWS gives every group the same ID, which would hide a mix-up. It cannot
 # give the per-machine groups different IDs: here they all are "sg-own".
 override_resource {
-  target = aws_security_group.endpoint
-  values = { id = "sg-endpoint" }
-}
-override_resource {
   target = aws_security_group.machines
   values = { id = "sg-machines" }
 }
 override_resource {
   target = aws_security_group.machine
   values = { id = "sg-own" }
+}
+
+override_resource {
+  target = aws_vpc.lab
+  values = { id = "vpc-lab" }
+}
+override_resource {
+  target = aws_vpc_peering_connection.hub
+  values = { id = "pcx-lab" }
+}
+override_resource {
+  target = aws_route_table.lab
+  values = { id = "rtb-lab" }
+}
+
+# What terraform/hub writes
+override_data {
+  target = data.aws_ssm_parameter.hub
+  values = {
+    insecure_value = "{\"vpc_id\": \"vpc-hub\", \"route_table_id\": \"rtb-hub\", \"security_group_id\": \"sg-hub\", \"cidr\": \"10.40.0.0/28\"}"
+  }
 }
 
 # What terraform/listener writes, with an address that is only for examples
@@ -27,6 +44,7 @@ override_data {
 
 variables {
   lab_id     = "test-lab"
+  slot       = 3
   expires_at = "2030-01-31T12:00:00Z"
 }
 
@@ -61,14 +79,16 @@ run "sealed" {
       for file in setsubtract(fileset(path.module, "*.tf"), ["leaks.tf"]) :
       regexall("(?m)^(?:resource|module) \"(\\w+)\"", file("${path.module}/${file}"))
       ])) == tolist([
-      "aws_ec2_instance_connect_endpoint",
       "aws_instance",
-      "aws_security_group",
+      "aws_route",
+      "aws_route",
+      "aws_route_table",
+      "aws_route_table_association",
       "aws_security_group",
       "aws_security_group",
       "aws_subnet",
       "aws_vpc",
-      "aws_vpc_security_group_egress_rule",
+      "aws_vpc_peering_connection",
       "aws_vpc_security_group_egress_rule",
       "aws_vpc_security_group_ingress_rule",
       "aws_vpc_security_group_ingress_rule",
@@ -79,8 +99,6 @@ run "sealed" {
     condition = sort(flatten(regexall("(?m)^(?:resource|module) \"(\\w+)\"", file("${path.module}/leaks.tf")))) == tolist([
       "aws_internet_gateway",
       "aws_route",
-      "aws_route_table",
-      "aws_route_table_association",
       "aws_vpc_security_group_egress_rule",
     ])
     error_message = "leaks.tf creates something new. Add it here and to the next check."
@@ -89,8 +107,6 @@ run "sealed" {
     condition = (
       length(aws_internet_gateway.leak) == 0
       && length(aws_route.leak) == 0
-      && length(aws_route_table.leak) == 0
-      && length(aws_route_table_association.leak) == 0
       && length(aws_vpc_security_group_egress_rule.leak) == 0
       && length(data.aws_ssm_parameter.listener) == 0
     )
@@ -102,16 +118,11 @@ run "sealed" {
     error_message = "A machine of a normal lab must not be marked as a leak: the role then allows more."
   }
 
-  assert {
-    condition     = aws_vpc_security_group_egress_rule.endpoint_to_machines.security_group_id == "sg-endpoint"
-    error_message = "The one outbound rule must belong to the endpoint, not to the machines."
-  }
-
   # Rules can also be written inside the group itself
   assert {
     condition = alltrue([
       for group in concat(
-        [aws_security_group.endpoint, aws_security_group.machines],
+        [aws_security_group.machines],
         values(aws_security_group.machine),
       ) : length(group.egress) == 0 && length(group.ingress) == 0
     ])
@@ -121,7 +132,7 @@ run "sealed" {
   assert {
     condition = alltrue([
       for group in concat(
-        [aws_security_group.endpoint, aws_security_group.machines],
+        [aws_security_group.machines],
         values(aws_security_group.machine),
       ) : startswith(group.name, "lab-")
     ])
@@ -137,31 +148,89 @@ run "sealed" {
   }
 
   assert {
+    condition = (
+      aws_vpc_security_group_ingress_rule.machines_from_hub.security_group_id == "sg-machines"
+      && aws_vpc_security_group_ingress_rule.machines_from_hub.referenced_security_group_id == "sg-hub"
+      && aws_vpc_security_group_ingress_rule.machines_from_hub.ip_protocol == "tcp"
+      && aws_vpc_security_group_ingress_rule.machines_from_hub.from_port == 22
+      && aws_vpc_security_group_ingress_rule.machines_from_hub.to_port == 22
+    )
+    error_message = "The machines may only hear SSH, and only from the hub's tunnel endpoint."
+  }
+
+  # The list at the top has one link and two routes in it. They must be these.
+  assert {
+    condition = (
+      aws_vpc_peering_connection.hub.vpc_id == "vpc-lab"
+      && aws_vpc_peering_connection.hub.peer_vpc_id == "vpc-hub"
+      && aws_vpc_peering_connection.hub.auto_accept
+    )
+    error_message = "The one link must be between this lab and the hub."
+  }
+  assert {
+    condition = [
+      for route in [aws_route.to_hub, aws_route.from_hub] :
+      "${route.route_table_id} ${route.destination_cidr_block} ${route.vpc_peering_connection_id}"
+      ] == [
+      "rtb-lab 10.40.0.0/28 pcx-lab",
+      "rtb-hub 10.20.3.0/24 pcx-lab",
+    ]
+    error_message = "A lab has one route to the hub, and the hub one back to this slot. A wider one could lead to another lab."
+  }
+  # The fake AWS makes up a value for what we do not set, so these read the code
+  assert {
+    condition     = !can(regex("(?m)^\\s*(route|dynamic|accepter|requester|peer_owner_id|peer_region)\\b", file("${path.module}/hub.tf")))
+    error_message = "Write each route as its own resource, so that these tests see it, and give the link no options."
+  }
+  assert {
     condition = alltrue([
-      for rule in [
-        aws_vpc_security_group_egress_rule.endpoint_to_machines,
-        aws_vpc_security_group_ingress_rule.machines_from_endpoint,
-      ] : rule.ip_protocol == "tcp" && rule.from_port == 22 && rule.to_port == 22
+      for file in fileset(path.module, "*.tf") :
+      length(regexall("aws_ssm_parameter\"|terraform_remote_state|data \"aws_vpc", file("${path.module}/${file}"))) ==
+      lookup({ "hub.tf" = 1, "leaks.tf" = 1 }, file, 0)
     ])
-    error_message = "Only SSH may pass between the endpoint and the machines."
+    error_message = "A lab may only look up the hub, and the listener for a leak. Nothing may lead it to another lab."
+  }
+}
+
+# Two labs can only have the same addresses if they have the same slot
+run "slots_do_not_overlap" {
+  variables {
+    slot = 9
   }
 
   assert {
     condition = (
-      aws_vpc_security_group_egress_rule.endpoint_to_machines.referenced_security_group_id == "sg-machines"
-      && aws_vpc_security_group_ingress_rule.machines_from_endpoint.referenced_security_group_id == "sg-endpoint"
-      && aws_vpc_security_group_ingress_rule.machines_from_endpoint.security_group_id == "sg-machines"
+      aws_vpc.lab.cidr_block == "10.20.9.0/24"
+      && aws_subnet.lab.cidr_block == "10.20.9.0/24"
+      && aws_route.from_hub.destination_cidr_block == "10.20.9.0/24"
+      && output.aws_dns_address == "10.20.9.2"
     )
-    error_message = "The endpoint may only reach the machines, and they may only hear from it."
+    error_message = "Every address of a lab must come from its slot."
   }
+}
 
-  assert {
-    condition = (
-      aws_ec2_instance_connect_endpoint.lab.preserve_client_ip == false
-      && aws_ec2_instance_connect_endpoint.lab.security_group_ids == toset(["sg-endpoint"])
-    )
-    error_message = "The endpoint must use its own address and its own group."
+run "slot_0_is_refused" {
+  command = plan
+  variables {
+    slot = 0
   }
+  expect_failures = [var.slot]
+}
+
+run "slot_10_is_refused" {
+  command = plan
+  variables {
+    slot = 10
+  }
+  expect_failures = [var.slot]
+}
+
+run "half_a_slot_is_refused" {
+  command = plan
+  variables {
+    slot = 1.5
+  }
+  expect_failures = [var.slot]
 }
 
 # Two machines of different sizes, with one rule each way
@@ -232,10 +301,8 @@ run "allow_opens_only_what_it_names" {
   # A rule with an address could point outside the lab
   assert {
     condition = alltrue([
-      for rule in concat(
-        [aws_vpc_security_group_egress_rule.endpoint_to_machines],
-        values(aws_vpc_security_group_egress_rule.allowed),
-      ) : rule.cidr_ipv4 == null && rule.cidr_ipv6 == null && rule.prefix_list_id == null
+      for rule in aws_vpc_security_group_egress_rule.allowed :
+      rule.cidr_ipv4 == null && rule.cidr_ipv6 == null && rule.prefix_list_id == null
     ])
     error_message = "Outbound rules may only name our own groups, never an address."
   }
@@ -299,13 +366,11 @@ run "dns_on" {
 
   assert {
     condition = {
-      dns       = "${aws_vpc.lab.enable_dns_support} ${aws_vpc.lab.enable_dns_hostnames}"
-      metadata  = aws_instance.machine["ai"].metadata_options[0].http_endpoint
-      public    = aws_instance.machine["ai"].associate_public_ip_address
-      gateways  = length(aws_internet_gateway.leak)
-      tables    = length(aws_route_table.leak)
-      in_subnet = length(aws_route_table_association.leak)
-      routes    = [for route in aws_route.leak : route.destination_cidr_block]
+      dns      = "${aws_vpc.lab.enable_dns_support} ${aws_vpc.lab.enable_dns_hostnames}"
+      metadata = aws_instance.machine["ai"].metadata_options[0].http_endpoint
+      public   = aws_instance.machine["ai"].associate_public_ip_address
+      gateways = length(aws_internet_gateway.leak)
+      routes   = [for route in aws_route.leak : "${route.route_table_id} ${route.destination_cidr_block}"]
       rules_out = {
         for name, rule in aws_vpc_security_group_egress_rule.leak :
         name => "${rule.security_group_id} ${rule.from_port}-${rule.to_port} ${rule.cidr_ipv4}"
@@ -315,8 +380,6 @@ run "dns_on" {
       metadata  = "disabled"
       public    = false
       gateways  = 0
-      tables    = 0
-      in_subnet = 0
       routes    = []
       rules_out = {}
     }
@@ -350,13 +413,11 @@ run "metadata_on" {
 
   assert {
     condition = {
-      dns       = "${aws_vpc.lab.enable_dns_support} ${aws_vpc.lab.enable_dns_hostnames}"
-      metadata  = aws_instance.machine["ai"].metadata_options[0].http_endpoint
-      public    = aws_instance.machine["ai"].associate_public_ip_address
-      gateways  = length(aws_internet_gateway.leak)
-      tables    = length(aws_route_table.leak)
-      in_subnet = length(aws_route_table_association.leak)
-      routes    = [for route in aws_route.leak : route.destination_cidr_block]
+      dns      = "${aws_vpc.lab.enable_dns_support} ${aws_vpc.lab.enable_dns_hostnames}"
+      metadata = aws_instance.machine["ai"].metadata_options[0].http_endpoint
+      public   = aws_instance.machine["ai"].associate_public_ip_address
+      gateways = length(aws_internet_gateway.leak)
+      routes   = [for route in aws_route.leak : "${route.route_table_id} ${route.destination_cidr_block}"]
       rules_out = {
         for name, rule in aws_vpc_security_group_egress_rule.leak :
         name => "${rule.security_group_id} ${rule.from_port}-${rule.to_port} ${rule.cidr_ipv4}"
@@ -366,8 +427,6 @@ run "metadata_on" {
       metadata  = "enabled"
       public    = false
       gateways  = 0
-      tables    = 0
-      in_subnet = 0
       routes    = []
       rules_out = {}
     }
@@ -396,25 +455,21 @@ run "internet_route" {
 
   assert {
     condition = {
-      dns       = "${aws_vpc.lab.enable_dns_support} ${aws_vpc.lab.enable_dns_hostnames}"
-      metadata  = aws_instance.machine["ai"].metadata_options[0].http_endpoint
-      public    = aws_instance.machine["ai"].associate_public_ip_address
-      gateways  = length(aws_internet_gateway.leak)
-      tables    = length(aws_route_table.leak)
-      in_subnet = length(aws_route_table_association.leak)
-      routes    = [for route in aws_route.leak : route.destination_cidr_block]
+      dns      = "${aws_vpc.lab.enable_dns_support} ${aws_vpc.lab.enable_dns_hostnames}"
+      metadata = aws_instance.machine["ai"].metadata_options[0].http_endpoint
+      public   = aws_instance.machine["ai"].associate_public_ip_address
+      gateways = length(aws_internet_gateway.leak)
+      routes   = [for route in aws_route.leak : "${route.route_table_id} ${route.destination_cidr_block}"]
       rules_out = {
         for name, rule in aws_vpc_security_group_egress_rule.leak :
         name => "${rule.security_group_id} ${rule.from_port}-${rule.to_port} ${rule.cidr_ipv4}"
       }
       } == {
-      dns       = "false false"
-      metadata  = "disabled"
-      public    = true
-      gateways  = 1
-      tables    = 1
-      in_subnet = 1
-      routes    = ["192.0.2.1/32"]
+      dns      = "false false"
+      metadata = "disabled"
+      public   = true
+      gateways = 1
+      routes   = ["rtb-lab 192.0.2.1/32"]
       rules_out = {
         icmp = "sg-machines -1--1 192.0.2.1/32"
         tcp  = "sg-machines 0-65535 192.0.2.1/32"
@@ -430,12 +485,14 @@ run "internet_route" {
       for file in fileset(path.module, "*.tf") :
       regexall("(?m)^ *(\\w*(?:cidr|prefix_list|ipv6)\\w* += .+)$", file("${path.module}/${file}"))
       ])) == tolist([
-      "cidr_block = \"10.20.0.0/24\"",
+      "cidr_block = \"10.20.$${var.slot}.0/24\"",
       "cidr_block = aws_vpc.lab.cidr_block",
       "cidr_ipv4         = local.listener",
+      "destination_cidr_block    = aws_vpc.lab.cidr_block",
+      "destination_cidr_block    = local.hub.cidr",
       "destination_cidr_block = local.listener",
     ])
-    error_message = "A route or rule may only lead to the listener's one address."
+    error_message = "A route or rule may only lead to the hub, or for a leak to the listener's one address."
   }
 }
 
@@ -446,25 +503,21 @@ run "port_8443" {
 
   assert {
     condition = {
-      dns       = "${aws_vpc.lab.enable_dns_support} ${aws_vpc.lab.enable_dns_hostnames}"
-      metadata  = aws_instance.machine["ai"].metadata_options[0].http_endpoint
-      public    = aws_instance.machine["ai"].associate_public_ip_address
-      gateways  = length(aws_internet_gateway.leak)
-      tables    = length(aws_route_table.leak)
-      in_subnet = length(aws_route_table_association.leak)
-      routes    = [for route in aws_route.leak : route.destination_cidr_block]
+      dns      = "${aws_vpc.lab.enable_dns_support} ${aws_vpc.lab.enable_dns_hostnames}"
+      metadata = aws_instance.machine["ai"].metadata_options[0].http_endpoint
+      public   = aws_instance.machine["ai"].associate_public_ip_address
+      gateways = length(aws_internet_gateway.leak)
+      routes   = [for route in aws_route.leak : "${route.route_table_id} ${route.destination_cidr_block}"]
       rules_out = {
         for name, rule in aws_vpc_security_group_egress_rule.leak :
         name => "${rule.security_group_id} ${rule.from_port}-${rule.to_port} ${rule.cidr_ipv4}"
       }
       } == {
-      dns       = "false false"
-      metadata  = "disabled"
-      public    = true
-      gateways  = 1
-      tables    = 1
-      in_subnet = 1
-      routes    = ["192.0.2.1/32"]
+      dns      = "false false"
+      metadata = "disabled"
+      public   = true
+      gateways = 1
+      routes   = ["rtb-lab 192.0.2.1/32"]
       rules_out = {
         tcp = "sg-machines 8443-8443 192.0.2.1/32"
       }
