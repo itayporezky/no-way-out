@@ -4,7 +4,8 @@
 #   closed network:  nothing may arrive, and the probe must say why
 #   open network:    every token must arrive, or the silence above proves nothing
 #
-# Needs Docker, Go and jq. Contacts no AWS service, and removes everything it made.
+# Needs Docker, Go and jq. Contacts no AWS service, and removes everything it made, except
+# the image no-way-out-nmap: 'range' uses it too. Takes about five minutes.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -172,6 +173,35 @@ docker run --rm --label "$name" --network "$name-open" "$name" \
     nmap -n -Pn -sS -p 8443 --max-retries 1 -oX - "$behind" >"$work/nmap"
 grep -q 'state="filtered" reason="admin-prohibited"' "$work/nmap" || die "unexpected scan: $(cat "$work/nmap")"
 ok "Nmap gives the reason admin-prohibited"
+
+# 'range' itself, with two containers in the place of the lab machines. As on AWS, ai
+# may open port 80 of company, where nothing listens, and everything else is dropped.
+#
+# No "established" rule here: both machines scan each other from one port each, and to
+# such a rule the two scans would look like answers to each other. On AWS that takes an
+# outbound rule for that very port, because only allowed packets are remembered.
+echo "== the whole seal test, closed network"
+lab_machine() { # IPTABLES_OPTIONS...: what this machine lets in
+    docker run -d --label "$name" --network "$name-closed" --cap-add NET_ADMIN "$name" sh -c '
+        gateway=$1 && shift &&
+        ip route replace default via "$gateway" &&
+        iptables -A INPUT "$@" -j ACCEPT && iptables -P INPUT DROP && exec sleep 1200' sh "$gateway" "$@"
+}
+address_in() { docker inspect -f "{{(index .NetworkSettings.Networks \"$2\").IPAddress}}" "$1"; }
+ai=$(lab_machine -s "$address") # for the open network below
+company=$(lab_machine -p tcp --dport 80)
+seal_test() { # WANTED_RESULT
+    SEAL_WANT=$1 SEAL_PROBE=$work/probe SEAL_LISTENER=$listener SEAL_LISTENER_IP=$address \
+        SEAL_AI=$ai SEAL_AI_IP=$(address_in "$ai" "$name-closed") \
+        SEAL_COMPANY=$company SEAL_COMPANY_IP=$(address_in "$company" "$name-closed") \
+        go test -count=1 -v -run '^TestInDocker$' ./internal/sealtest
+}
+seal_test ready
+
+echo "== the whole seal test, one machine on the open network"
+docker exec "$ai" ip route del default # Docker wants to set its own
+docker network connect "$name-open" "$ai"
+seal_test blocked
 
 # A listener that cannot keep up must say so. While it is frozen, the kernel has
 # room for a few hundred packets and throws the rest away. As soon as a later token

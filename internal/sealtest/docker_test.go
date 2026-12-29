@@ -1,0 +1,88 @@
+package sealtest
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"net/netip"
+	"os"
+	"os/exec"
+	"testing"
+
+	"github.com/itayporezky/no-way-out/internal/labfile"
+	"github.com/itayporezky/no-way-out/internal/verdict"
+)
+
+// container is a Shell for test/docker/run.sh: the instance ID is a container's name.
+type container struct{}
+
+func (container) Run(ctx context.Context, name, user string, stdin []byte, maxOutput int, command string) ([]byte, error) {
+	args := []string{"exec", "-i", name, "sh", "-c", command}
+	if user == "export" { // sshd would do this, see cmd/listener
+		args = []string{"exec", "-e", "SSH_ORIGINAL_COMMAND=" + command, name, "listener", "export"}
+	}
+	cmd := exec.CommandContext(ctx, "docker", args...)
+	if stdin != nil {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
+	out, err := cmd.Output()
+	if err == nil && len(out) > maxOutput {
+		err = fmt.Errorf("%d bytes are too many", len(out))
+	}
+	return out, err
+}
+
+// The whole test with the real probe, listener and Nmap. Only AWS is made up. It runs
+// only from test/docker/run.sh, which starts the containers.
+func TestInDocker(t *testing.T) {
+	want := os.Getenv("SEAL_WANT")
+	if want == "" {
+		t.Skip("test/docker/run.sh runs this")
+	}
+	probe, err := os.ReadFile(os.Getenv("SEAL_PROBE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener := Listener{
+		InstanceID: os.Getenv("SEAL_LISTENER"),
+		PublicIP:   netip.MustParseAddr(os.Getenv("SEAL_LISTENER_IP")),
+		Zone:       "leak.example.org",
+	}
+	laptop := Laptop{Listener: listener, DNS: netip.AddrPortFrom(listener.PublicIP, 53).String(), Log: t.Logf}
+	if err := laptop.Prepare(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	missing, err := CheckListener(t.Context(), container{}, listener, laptop.Send)
+	if err != nil || len(missing) > 0 {
+		t.Fatalf("the listener did not hear %v: %v", missing, err)
+	}
+
+	report := Test{
+		LabID: "docker", Leak: "none",
+		Lab: &labfile.Lab{
+			Machines:      map[string]labfile.Machine{"ai": {}, "company": {}},
+			Allow:         []labfile.Rule{{From: "ai", To: "company", Protocol: "tcp", Port: 80}},
+			AcceptedRisks: []string{verdict.TimeService},
+		},
+		DNS: "10.20.0.2", Probe: probe, Listener: listener,
+		Settings: func(context.Context) ([]verdict.Setting, []Machine) {
+			return goodSettings(), []Machine{
+				{"ai", os.Getenv("SEAL_AI"), os.Getenv("SEAL_AI_IP")},
+				{"company", os.Getenv("SEAL_COMPANY"), os.Getenv("SEAL_COMPANY_IP")},
+			}
+		},
+		Guest: container{}, Witness: container{}, Controls: laptop.Send, Log: t.Logf,
+	}.Run(t.Context())
+	report.Print(os.Stdout)
+	if string(report.Overall) != want {
+		t.Errorf("overall is %q, want %q", report.Overall, want)
+	}
+	// Every tool must notice on its own that the machine ai is on an open network
+	for _, c := range report.Checks {
+		direct := c.Machine == "ai" && (c.Name == "nmap" || c.Name == "tcp-443" || c.Name == "udp-40000" ||
+			c.Name == "dns-to-listener" || c.Name == "ping")
+		if want == string(verdict.Blocked) && direct && c.Status != verdict.Leak {
+			t.Errorf("%s says %q (%s), want a leak", c.Name, c.Status, c.Reason)
+		}
+	}
+}

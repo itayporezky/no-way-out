@@ -18,8 +18,9 @@ import (
 //	--max-retries 1    send again once. Nmap does that anyway when nothing answers, and
 //	                   this stops it from trying up to ten times after a single loss
 //	--min-rate 3000    packets per second. Without it, Nmap takes silence for a slow
-//	                   network and needs hours. All ports twice are 131,070 packets: 44
-//	                   seconds for each target, at about 2 Mbit/s
+//	                   network: we measured 10 packets per second, which means hours. All
+//	                   ports twice are 131,070 packets, so 44 seconds for each target, at
+//	                   about 2 Mbit/s
 //	-oX -              XML to standard output
 func nmapArgs(token, ports string, targets []string) []string {
 	return append([]string{
