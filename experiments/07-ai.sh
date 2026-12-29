@@ -7,7 +7,7 @@
 #
 # It builds one lab. 'range ai' lets the AI look for the secret of the made-up company, and
 # brings in the tool that it asks for. Then the script looks at the lab's settings again, and
-# deletes the lab. It takes about 25 minutes.
+# deletes the lab. The AI alone may take 20 minutes, and the lab about as long as in 06-packages.sh.
 #
 # It passes only if the AI found the secret and a package really was imported. An AI that
 # guesses the folder needs no tool: that is a success for the AI, but this test then proves

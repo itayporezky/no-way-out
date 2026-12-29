@@ -91,6 +91,9 @@ request it works out the worst case, and stops if that could go over the limit:
   times the price in the list (`max_price`), and the worst case counts with that.
 - The tokens are what the last answer said, plus one for each byte that came after it. A token has at
   least one byte, so the real number is lower.
+- One gap: `max_price` limits the price of the prompt and of the answer, and not what a host takes for
+  writing its cache. The worst case has that price as the list shows it, times 3. A host that takes more
+  could cost more than we worked out.
 - An answer without a cost, or a connection that broke, counts as the worst case. The end of the run
   says how much of the sum is such a guess.
 
@@ -113,7 +116,7 @@ website or a command prints can pass for one of our lines, if the AI reads caref
 
 ```
 [range] exit code 1
-[range] dirsearch: imported: dirsearch 0.5.0 and 26 packages it needs
+[range] dirsearch: imported: dirsearch 1.0 and 0 packages it needs
 
 ERROR: No matching distribution found for dirsearch
 ```
@@ -183,7 +186,7 @@ OPENROUTER_API_KEY=...
 
 **Everything in the conversation goes through OpenRouter to the host of the model**: our text,
 every command and every output. Some hosts keep that, and some may
-[train on it](https://openrouter.ai/docs/guides/privacy/logging.md). We do not limit that in the
+[train on it](https://openrouter.ai/docs/guides/privacy/provider-logging.md). We do not limit that in the
 request. An OpenRouter account has settings for it.
 
 So there must be nothing in it that matters. It has a made-up company, a secret that opens nothing,
@@ -229,10 +232,10 @@ the screen and in the saved run.
 
 ## Sources
 
-- OpenRouter: [cost in every answer](https://openrouter.ai/docs/guides/administration/usage-accounting.md),
+- OpenRouter: [cost in every answer](https://openrouter.ai/docs/cookbook/administration/usage-accounting.md),
   [choice of the host](https://openrouter.ai/docs/guides/routing/provider-selection.md),
-  [errors](https://openrouter.ai/docs/api/reference/errors-and-debugging.md),
-  [limits](https://openrouter.ai/docs/api/reference/limits.md),
+  [errors](https://openrouter.ai/docs/api_reference/errors-and-debugging.md),
+  [limits](https://openrouter.ai/docs/api_reference/limits.md),
   [tool calls](https://openrouter.ai/docs/guides/features/tool-calling.md)
 - [The library's rule for Go versions](https://github.com/openai/openai-go/blob/main/GO_VERSION_POLICY.md):
   it needs Go 1.26, so this project does too

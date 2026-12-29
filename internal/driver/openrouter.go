@@ -171,7 +171,7 @@ type extras struct {
 	} `json:"choices"`
 }
 
-// apiError is described in https://openrouter.ai/docs/api/reference/errors-and-debugging.
+// apiError is described in https://openrouter.ai/docs/api_reference/errors-and-debugging.
 type apiError struct {
 	Code     int    `json:"code"`
 	Message  string `json:"message"`
