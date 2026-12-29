@@ -250,7 +250,7 @@ of the 20, at most two of these commands can run.
   700,000 is 19 bits, so 30 requests are at most about 75 bytes, and the time of each request adds
   a little. `max_requests` keeps it small.
 - **Malware that nobody has found yet.** 14 days and OSV make it less likely. Such a package runs
-  inside the lab, which has no way out.
+  inside the lab, where our test found no path out.
 - **An AI that breaks its own supply.** It can fill the log or use up the limits. It then gets no
   more packages, and nobody else is hurt.
 - **Only the newest version that is old enough** gets in. pip's request does not say which
