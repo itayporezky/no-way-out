@@ -130,6 +130,11 @@ func (r Runner) build(ctx context.Context, lab Lab) (applied bool, err error) {
 	if err := r.Steps.Apply(limit); err != nil {
 		return true, fmt.Errorf("tofu apply: %w", err)
 	}
+	// The limit does not count while this computer sleeps. The timer may have come and
+	// gone in the meantime, so look at the clock again.
+	if TofuLimit(lab) < 0 {
+		return true, errors.New("the lab expired while it was being built, or is about to")
+	}
 	if err := ctx.Err(); err != nil {
 		return true, fmt.Errorf("stopped after building: %w", err)
 	}
@@ -153,17 +158,18 @@ func (r Runner) Delete(ctx context.Context, lab Lab, sure bool) error {
 	}
 
 	// Always, because a killed apply can create things its state file never saw
-	if err := r.sweep(ctx, lab.ID); err != nil {
+	if err := r.Repeat(func() ([]sweep.Resource, error) { return r.Steps.Sweep(ctx, lab.ID) }); err != nil {
 		return fmt.Errorf("%w. The lock and the timer stay", err)
 	}
 	r.Log("nothing left of %s", lab.ID)
 	return r.unlock(ctx, lab, sure)
 }
 
-func (r Runner) sweep(ctx context.Context, labID string) error {
+// Repeat runs a pass that deletes by tag until it says that nothing is left.
+func (r Runner) Repeat(pass func() ([]sweep.Resource, error)) error {
 	deadline := time.Now().Add(sweepFor)
 	for {
-		left, err := r.Steps.Sweep(ctx, labID)
+		left, err := pass()
 		if err == nil && len(left) == 0 {
 			return nil
 		}
@@ -188,7 +194,7 @@ func (r Runner) unlock(ctx context.Context, lab Lab, sure bool) error {
 	}
 	r.Log("%s holds no lock any more", lab.ID)
 	if !sure {
-		r.Log("the timer keeps running and looks once more when the lab expires")
+		r.Log("the timer was not stopped. If it still waits, it looks once more when the lab expires")
 		return nil
 	}
 	if err := r.Steps.StopTimer(ctx, lab.ID); err != nil {

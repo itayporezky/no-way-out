@@ -288,6 +288,25 @@ func TestTooLittleTime(t *testing.T) {
 	})
 }
 
+// OpenTofu's limit stands still while the laptop sleeps, but the timer goes on. It
+// can find nothing and end before the lab is built.
+func TestLaptopSleepsDuringApply(t *testing.T) {
+	inBubble(t, "until after the end", func(t *testing.T, lab Lab) {
+		w := &world{t: t}
+		w.before = func(step string) {
+			if step == "apply" {
+				time.Sleep(90 * time.Minute)
+				w.lock, w.timer = "", false
+			}
+		}
+		if err := w.runner().Create(t.Context(), lab); err == nil {
+			t.Error("no error")
+		}
+		wantCalls(t, w, "start timer", "take lock", "init", "apply", "sweep", "release lock")
+		w.checkSafe()
+	})
+}
+
 func TestTofuLimit(t *testing.T) {
 	inBubble(t, "limit", func(t *testing.T, lab Lab) {
 		for expiresIn, want := range map[time.Duration]time.Duration{
