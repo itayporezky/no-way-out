@@ -43,6 +43,9 @@ there is none.
 6. **Ask AWS about the settings again**, in case something changed.
 7. **Decide** (`internal/verdict`), then show and save the report.
 
+Meanwhile AWS's own tool looks for paths out of the lab. Its answer is in the report as [a
+second opinion](analyzer.md) and never changes the result.
+
 Steps 2 and 4 are what makes silence mean something. If the listener is off, or loses
 packets, our own tokens are missing too, and the result is inconclusive.
 

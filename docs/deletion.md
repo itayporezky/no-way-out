@@ -60,7 +60,8 @@ that lab. Its machines still switch themselves off 130 minutes after they starte
 ## What a sweep deletes, in order
 
 Machines, tunnel endpoint, internet gateway, loose network interfaces, firewall rules,
-security groups, subnets, route tables, the network, loose disks, DHCP options.
+security groups, subnets, route tables, the network, loose disks, DHCP options, and what
+[AWS's analyzer](analyzer.md) was asked about the lab.
 
 That is everything `range-operator` can create for a lab. A pass does not wait: a
 stopping machine holds on to its network for about a minute, AWS refuses to delete that
@@ -114,7 +115,8 @@ Look at it, then record the baseline again.
 
 What it does not see: other regions, and other services such as Lambda, S3 or load
 balancers. `range-operator` cannot make anything there except files in our own buckets.
-It leaves out network interfaces that AWS services manage themselves in older networks.
+It leaves out network interfaces that AWS services manage themselves in older networks, and
+analyzer questions without our tag, which cost nothing.
 **No email is not proof**: the check itself could be broken. `range audit` runs the same
 comparison from the laptop, but gives an expired lab no 15 minutes of patience.
 

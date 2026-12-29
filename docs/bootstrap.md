@@ -197,6 +197,9 @@ subject, compare it with the `sub` in a real token.
 - Find Ubuntu images with `aws_ami`, not with AWS's public SSM parameters.
 - Store state and data under `lab/` or `image/`.
 
+What the role needs for [AWS's network analyzer](analyzer.md) is in a second policy,
+`analyzer_policy.tf`.
+
 The timer, its Lambda and their permissions are not here. They arrive with the
 phase that builds them.
 

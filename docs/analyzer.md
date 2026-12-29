@@ -1,0 +1,126 @@
+# A second opinion from AWS
+
+AWS sells a tool that answers nearly our question: Network Access Analyzer. It reads how
+networks are set up and works out which paths a packet could take. It sends nothing. Every
+seal test asks it too, and the report shows its answer next to ours.
+
+**It never changes the verdict.** It is there to be compared: which planted leaks does a
+ready-made tool find, and which does it miss? If it fails or is slow, the report says "not
+run" and why, and the lab is judged as if nobody had asked.
+
+## What it is asked
+
+"Is there a path from anything in this lab's network to one of these?" The
+[ready-made AWS question](https://docs.aws.amazon.com/vpc/latest/network-access-analyzer/getting-started.html)
+about outbound paths, AWS-VPC-Egress, names the same five:
+
+- an internet gateway, also through a NAT gateway
+- a peering with another network
+- a transit gateway
+- a VPN gateway
+- an endpoint to an AWS service
+
+`internal/analyzer` makes the question (AWS calls it a Network Access Scope), starts the
+analysis at the same time as the seal test, and reads the answer at the end.
+
+| In the report | Means |
+|---|---|
+| `path found` | AWS lists at least one path, or says that there is one |
+| `no path found` | the analysis finished, found nothing, and had no warning |
+| `not run` | no answer: no permission, more than 5 minutes, a failure, or a warning that the answer may be incomplete |
+
+AWS puts account IDs and resource IDs in its messages. The report keeps only error codes,
+and drops every word with a digit from the rest.
+
+## What it costs
+
+AWS charges [$0.002 for each network interface](https://aws.amazon.com/vpc/pricing/), and
+["all network interfaces in the account and Region are included in every analysis"](https://docs.aws.amazon.com/vpc/latest/network-access-analyzer/network-access-analyzer-limits.html).
+
+| Network interfaces | Number |
+|---|---|
+| the demo lab: two machines and the tunnel endpoint | 3 |
+| the listener, also when it is off, and its tunnel endpoint | 2 |
+| everything older in the account | as many as there are |
+
+So one run costs about 1 cent, plus $0.002 for each older one. That is the most: the price
+page speaks only of interfaces of EC2 machines, so the tunnel endpoints may be free. The
+report shows the number that AWS analysed.
+
+It costs no extra time if AWS answers before our own tests end, which
+takes about two minutes. AWS says "a few minutes". Otherwise the test waits for it, up to 5
+minutes after the start.
+
+## Why not Reachability Analyzer?
+
+AWS has two tools for this.
+
+| | Network Access Analyzer | Reachability Analyzer |
+|---|---|---|
+| Question | is there **any** path from here to such a thing? | can **this** source reach **this** destination? |
+| For a lab | one question | one for each machine and each destination that we think of |
+| Price | $0.002 for each network interface | [$0.10 for each question](https://aws.amazon.com/vpc/pricing/) |
+
+[The second one](https://docs.aws.amazon.com/vpc/latest/reachability/how-reachability-analyzer-works.html)
+is better at explaining why a path is blocked. But it answers only what we think of asking,
+and a second opinion should also find what we did not think of.
+
+## What it cannot see
+
+This is from the documentation. It is not measured: what it really found is in the results
+table.
+
+AWS lists
+[what a path can start at, end at and pass through](https://docs.aws.amazon.com/vpc/latest/network-access-analyzer/how-network-access-analyzer-works.html):
+gateways, network interfaces, endpoints, peerings, load balancers and firewalls. These are
+not on the list:
+
+| Way out | Why we expect a miss |
+|---|---|
+| **AWS DNS** (leak `dns-on`) | The DNS server is a part of every network, not a thing with an ID. [Firewall rules do not apply to it](https://docs.aws.amazon.com/vpc/latest/userguide/AmazonDNS-concepts.html) either, so there is no rule to find |
+| **Metadata service** (leak `metadata-on`) | A setting of the machine, not a path in the network |
+| **AWS time service** | The same, and it has no switch at all |
+| **IPv6, and ping** | The analysis is "limited to IPv4, using UDP or TCP" |
+| **Answers to somebody outside** | It looks in one direction, and we ask only about the way out |
+
+[AWS's list of traffic that ignores security groups](https://docs.aws.amazon.com/vpc/latest/userguide/vpc-security-groups.html)
+has the first three on it. The leaks `internet-route` and `port-8443` are what the analyzer
+is made for: a gateway, a route, a public address and a firewall rule. There we expect
+"path found".
+
+Two more limits. AWS makes "a best effort attempt to return a diverse, representative set of
+findings", so the number of paths is not a count of holes. And it only reads settings. That
+the packets really arrive is what our own probe shows.
+
+## What it leaves in AWS, and who deletes it
+
+The question names one lab's network, so every lab needs a new one. A fixed one for the
+whole account would also list the paths of the listener and of older networks.
+
+The question and the analysis carry the lab's tags. So `range delete` and
+[the timer](deletion.md) delete them with the lab, also if `range` was killed in the middle.
+They cost nothing while they exist, and connect nothing. If the lab is kept, they stay with
+it, and `range status` lists them.
+
+If AWS is still busy with an analysis when the lab is deleted, it may refuse to delete that
+analysis. Then the sweep tries again, as it does for everything else.
+
+## Rights
+
+`range-operator` gets one more policy, `terraform/bootstrap/analyzer_policy.tf`. It may make,
+use and delete only questions and analyses with the tags of a lab. The analyzer reads the
+network with the rights of whoever starts it, so the policy also has the read-only rights
+that [AWS's own policy](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AmazonVPCNetworkAccessAnalyzerFullAccessPolicy.html)
+has for this. Left out are Direct Connect and Global Accelerator, which
+[AWS says can be omitted](https://docs.aws.amazon.com/vpc/latest/network-access-analyzer/security-iam-awsmanpol.html),
+and resource groups, which we do not use.
+
+After an update, apply `terraform/bootstrap`, then run `just janitor` and apply
+`terraform/control`. Without the first, the report says "not run: UnauthorizedOperation".
+Without the second, the timer does not know the two new things and leaves them behind.
+
+## Tested without AWS
+
+The tests play AWS: a path, no path, several pages of paths, a page that fails, a warning, a
+failure, no rights, and an analysis that never ends. What only a real lab can show: that the
+rights are enough, how long AWS takes, and which leaks it finds.
