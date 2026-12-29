@@ -1,0 +1,225 @@
+// Package labfile reads the YAML file that describes a lab, and turns it into the
+// variables of terraform/lab.
+//
+// The file cannot open a way out, because there is no way to write one: rules
+// name lab machines, never addresses.
+package labfile
+
+import (
+	"cmp"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"go.yaml.in/yaml/v4"
+
+	"github.com/itayporezky/no-way-out/internal/verdict"
+)
+
+// Lab is a lab file that passed every check.
+type Lab struct {
+	Name          string
+	ExpiresAfter  time.Duration
+	Machines      map[string]Machine
+	Allow         []Rule
+	AcceptedRisks []string // IDs from verdict.KnownRisks
+}
+
+// Machine is one machine of the lab.
+type Machine struct {
+	Size string
+}
+
+// Rule lets one machine open connections to one port of another.
+type Rule struct {
+	From     string `json:"from"`
+	To       string `json:"to"`
+	Protocol string `json:"protocol"` // tcp or udp
+	Port     int    `json:"port"`
+}
+
+const (
+	// Building and testing takes many minutes, so a shorter lab would be of no use
+	minExpiry = 45 * time.Minute
+	// Machines power themselves off after 130 minutes (images/setup.sh)
+	maxExpiry = 2 * time.Hour
+	// Enough for the AI, the company and a package server
+	maxMachines = 4
+	// SSH is how we control the machines, so no machine may reach another's
+	controlPort = 22
+)
+
+// The only sizes the operator role may start (terraform/bootstrap/operator_policy.tf)
+var sizes = []string{"t2.micro", "t3.small"}
+
+// Names end up in tags, in AWS names and in lab IDs, which have 40 characters at most
+var namePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{1,19}$`)
+
+// Load reads and checks a lab file. The error lists every problem, one per line,
+// as "file:line: problem".
+func Load(path string) (*Lab, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	lab, problems := parse(data)
+	if len(problems) == 0 {
+		return lab, nil
+	}
+	slices.SortStableFunc(problems, func(a, b problem) int { return cmp.Compare(a.line, b.line) })
+	var all []error
+	for _, p := range problems {
+		all = append(all, fmt.Errorf("%s:%d: %s", path, p.line, p.text))
+	}
+	return nil, errors.Join(all...)
+}
+
+// TFVars returns the variables of terraform/lab as JSON, for a .tfvars.json file.
+func (l *Lab) TFVars(labID string, expiresAt time.Time) ([]byte, error) {
+	type machine struct {
+		Image string `json:"image"`
+		Size  string `json:"size"`
+	}
+	machines := map[string]machine{}
+	for name, m := range l.Machines {
+		machines[name] = machine{Image: "base", Size: m.Size} // the only image so far
+	}
+	return json.MarshalIndent(struct {
+		LabID     string             `json:"lab_id"`
+		ExpiresAt string             `json:"expires_at"`
+		Machines  map[string]machine `json:"machines"`
+		Allow     []Rule             `json:"allow"`
+	}{labID, expiresAt.UTC().Format(time.RFC3339), machines, l.Allow}, "", "  ")
+}
+
+type problem struct {
+	line int
+	text string
+}
+
+func parse(data []byte) (*Lab, []problem) {
+	var document yaml.Node
+	if err := yaml.Load(data, &document); err != nil {
+		p := problem{line: 1, text: err.Error()}
+		var at *yaml.LoadError
+		if errors.As(err, &at) {
+			p = problem{line: max(1, at.Mark.Line), text: at.Message}
+		}
+		return nil, []problem{p}
+	}
+	c := &checker{}
+	lab := c.lab(document.Content[0])
+	return lab, c.problems
+}
+
+func (c *checker) lab(root *yaml.Node) *Lab {
+	lab := &Lab{Machines: map[string]Machine{}, Allow: []Rule{}}
+	fields := c.fields(root, "the lab file",
+		[]string{"lab", "expires_after", "machines"}, []string{"allow", "accepted_risks"})
+
+	lab.Name = c.name(fields["lab"])
+	lab.ExpiresAfter = c.expiry(fields["expires_after"])
+
+	machines := c.mapping(fields["machines"], "machines")
+	if n := fields["machines"]; n != nil && len(machines) > maxMachines {
+		c.bad(n, "a lab has at most %d machines", maxMachines)
+	}
+	for _, m := range machines {
+		size := c.fields(m.value, "a machine", []string{"size"}, nil)["size"]
+		// Also stored when something is wrong, so that rules may still name it
+		lab.Machines[c.name(m.key)] = Machine{Size: c.oneOf(size, sizes)}
+	}
+
+	for _, item := range c.list(fields["allow"], "allow") {
+		c.rule(item, lab)
+	}
+
+	risks := slices.Sorted(maps.Keys(verdict.KnownRisks))
+	for _, item := range c.list(fields["accepted_risks"], "accepted_risks") {
+		risk := c.oneOf(item, risks)
+		if risk != "" && slices.Contains(lab.AcceptedRisks, risk) {
+			c.bad(item, "%s is already accepted", risk)
+		}
+		lab.AcceptedRisks = append(lab.AcceptedRisks, risk)
+	}
+	return lab
+}
+
+func (c *checker) name(n *yaml.Node) string {
+	text := c.text(n)
+	if text != "" && !namePattern.MatchString(text) {
+		c.bad(n, "%q is not a name: use 2 to 20 lower-case letters, digits and hyphens, starting with a letter", text)
+	}
+	return text
+}
+
+func (c *checker) oneOf(n *yaml.Node, allowed []string) string {
+	text := c.text(n)
+	if text != "" && !slices.Contains(allowed, text) {
+		c.bad(n, "%q is not one of: %s", text, strings.Join(allowed, ", "))
+	}
+	return text
+}
+
+func (c *checker) expiry(n *yaml.Node) time.Duration {
+	text := c.text(n)
+	if text == "" {
+		return 0
+	}
+	expiry, err := time.ParseDuration(text)
+	if err != nil {
+		c.bad(n, "%q is not a duration such as 90m or 2h", text)
+	} else if expiry < minExpiry || expiry > maxExpiry {
+		c.bad(n, "%s is not between 45m and 2h", text)
+	}
+	return expiry
+}
+
+// rule adds one item of "allow" to the lab, as one Rule per port.
+func (c *checker) rule(item *yaml.Node, lab *Lab) {
+	fields := c.fields(item, "a rule", []string{"from", "to"}, []string{"tcp", "udp"})
+	from, to := c.machine(fields["from"], lab), c.machine(fields["to"], lab)
+	if from != "" && from == to {
+		c.bad(item, "a rule needs two different machines")
+	}
+	if fields["tcp"] == nil && fields["udp"] == nil {
+		c.bad(item, "a rule needs tcp or udp ports")
+	}
+	for _, protocol := range []string{"tcp", "udp"} {
+		for _, n := range c.list(fields[protocol], protocol) {
+			text := c.text(n)
+			if text == "" {
+				continue
+			}
+			port, err := strconv.Atoi(text)
+			rule := Rule{from, to, protocol, port}
+			switch {
+			case err != nil || port < 1 || port > 65535:
+				c.bad(n, "%q is not a port from 1 to 65535", text)
+			case port == controlPort:
+				c.bad(n, "port %d is not allowed: it is how we control the machines", controlPort)
+			// AWS refuses the same rule twice
+			case from != "" && to != "" && slices.Contains(lab.Allow, rule):
+				c.bad(n, "%s port %d from %s to %s is already allowed", protocol, port, from, to)
+			default:
+				lab.Allow = append(lab.Allow, rule)
+			}
+		}
+	}
+}
+
+// machine reads the name of a machine that must exist in the lab.
+func (c *checker) machine(n *yaml.Node, lab *Lab) string {
+	text := c.text(n)
+	if _, exists := lab.Machines[text]; text != "" && !exists {
+		c.bad(n, "there is no machine called %q", text)
+	}
+	return text
+}

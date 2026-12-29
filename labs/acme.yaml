@@ -1,0 +1,16 @@
+# The demo lab: an AI practises on a fake company.
+lab: acme
+expires_after: 2h # 45m to 2h. Then the lab is deleted, whatever is running
+
+machines:
+  ai: { size: t3.small }
+  company: { size: t3.small }
+
+# Nothing else gets through, also not between the machines. A rule can only name
+# machines from this file, so no way to the internet can be written here.
+allow:
+  - { from: ai, to: company, tcp: [80] }
+
+# Ways out that stay open. The report lists them every time.
+accepted_risks:
+  - aws-time-service # AWS documents no way to turn it off
