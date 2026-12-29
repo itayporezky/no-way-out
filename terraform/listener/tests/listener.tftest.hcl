@@ -203,7 +203,7 @@ run "operator" {
   }
 
   # All inline policies of a role share 10240 characters. Bootstrap may use 8140 of
-  # them, terraform/control 400, terraform/hub 1100 and this layer 600.
+  # them, terraform/control 400 and this layer 600.
   assert {
     condition     = length(aws_iam_role_policy.operator.policy) <= 600
     error_message = "This leaves too little room next to the other policies of range-operator."
