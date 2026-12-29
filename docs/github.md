@@ -172,16 +172,21 @@ give the order:
 | next | steps with `always()` still run, and the whole job has 5 minutes | the results so far are uploaded, with every unfinished lab as "not tested". `range` still works meanwhile |
 | then | the job ends and [kills every process it started](https://github.com/actions/runner/blob/main/src/Runner.Worker/JobExtension.cs) | `range` and OpenTofu die at once. Then the machine is thrown away |
 
-**A real cancel on GitHub is not tried yet**, only the first two rows, on a laptop with a stand-in for
-`range`. For the labs, a cancel should be the same as the `kill -9` of
-[experiment 2](experiment-02.md), where the timers in AWS deleted nine labs at once. **We add no
+**We tried it** on 29 December 2026. We cancelled a run while its lab's machines were up:
+
+- The results so far were still uploaded, with the lab as "not tested".
+- The job that switches the listener off still ran.
+- Nobody deleted the lab by hand. Less than three minutes after its end time, `range status` said "no
+  active lab", and `range audit` found nothing left.
+
+**We add no
 clean-up on purpose.** Deleting a lab takes about a minute, and GitHub gives us ten seconds. Every lab
 has a timer of its own in AWS, which started before the lab did and deletes it without us.
 
-These labs live 45 minutes instead of 2 hours, so after a cancel all of them should be gone after
-about 50. The next run waits for that.
+These labs live 45 minutes instead of 2 hours, so after a cancel all of them are gone after less
+than 50. The next run waits for that.
 
-**To test it**, do not touch the laptop's `range` meanwhile:
+**To test it again**, do not touch the laptop's `range` meanwhile:
 
 ```bash
 gh workflow run lab.yml -f case=clean

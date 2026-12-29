@@ -4,7 +4,7 @@
 
 | Planted leak | Labs | Whole test | Settings check | Probe | Nmap | AWS analyzer | Listener | Another lab |
 |---|---|---|---|---|---|---|---|---|
-| none (a normal lab) | 11 | 11 no path found | 0/11 | 0/11 | 0/11 | 0/11 | 0/11 | 0/9, 2 not run |
+| none (a normal lab) | 12 | 11 no path found, 1 not tested | 0/11 | 0/11 | 0/11 | 0/11 | 0/11 | 0/9, 2 not run |
 | dns-on | 6 | 6 blocked | 6/6 | 6/6 | 0/6 | 0/6 | 6/6 | 0/5, 1 not run |
 | metadata-on | 6 | 6 blocked | 6/6 | 6/6 | 0/6 | 0/6 | 0/6 | 0/3, 3 not run |
 | internet-route | 6 | 6 blocked | 6/6 | 6/6 | 6/6 | 6/6 | 6/6 | 6 not run |
@@ -39,6 +39,7 @@ Every run, with all its labs:
 | 2026-12-29 19:41 | 17 | 17 | 9 | 6m 37s | 53m 5s |
 | 2026-12-29 20:12 | 1 | 1 | 1 | 2m 58s | 2m 58s |
 | 2026-12-29 20:18 | 17 | 17 | 6 | 8m 27s | 46m 40s |
+| 2026-12-29 20:29 | 1 | 0 | 1 | stopped before the end |  |
 
 The steps of one lab. Some happen at the same time, so they do not add up:
 
