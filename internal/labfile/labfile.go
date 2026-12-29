@@ -30,7 +30,25 @@ type Lab struct {
 	Machines      map[string]Machine
 	Allow         []Rule
 	AcceptedRisks []string // IDs from verdict.KnownRisks
+	// Imports is nil if the lab has no package server. Otherwise Load has also added the
+	// machine PackagesMachine and the rule that lets AIMachine reach it.
+	Imports *Imports
 }
+
+// Imports limits what may be brought into the lab. The worker outside keeps to it.
+type Imports struct {
+	MinAgeDays  int // a file must have been on PyPI for this long
+	MaxRequests int // different names that the lab may ask for
+	MaxPackages int // different files that go in
+	MaxTotalMB  int // and their size together, in units of 1,000,000 bytes
+}
+
+// The package server and who may use it. docs/packages.md has the rest.
+const (
+	PackagesMachine = "packages"
+	PackagesPort    = 8081
+	AIMachine       = "ai"
+)
 
 // Machine is one machine of the lab.
 type Machine struct {
