@@ -97,4 +97,4 @@ timer, GitHub Actions for the runs.
 |---|---|
 | Set it up, in this order | [account](docs/bootstrap.md), [base image](docs/images.md), [delete timer](docs/deletion.md), [listener](docs/listener.md), [hub](docs/hub.md), [GitHub](docs/github.md) |
 | How it works | [the seal test](docs/seal-test.md), [leaks on purpose](docs/leaks.md), [many labs at once](docs/parallel.md), [AWS's analyzer](docs/analyzer.md) |
-| What we tried on AWS | [1: getting into a sealed machine](docs/experiment-01.md), [2: killing our own program](docs/experiment-02.md), [3: does the test tell the truth](docs/experiment-03.md), [5: labs side by side](docs/experiment-05.md), [results](docs/results.md) |
+| What we tried on AWS | [1: getting into a machine without internet](docs/experiment-01.md), [2: killing our own program](docs/experiment-02.md), [3: does the test tell the truth](docs/experiment-03.md), [5: labs side by side](docs/experiment-05.md), [results](docs/results.md) |
