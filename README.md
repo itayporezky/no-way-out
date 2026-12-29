@@ -17,3 +17,7 @@ Work in progress. What has been tested on AWS so far:
   of every new lab. Three normal labs in a row ended as "no path found". In a lab without
   internet, but with AWS DNS left on, both machines got data out to
   [our listener](docs/listener.md), and the lab was blocked. Nmap alone missed it.
+
+Written, but not tried on AWS yet: [three more leaks](docs/leaks.md),
+[a second opinion from AWS's own tool](docs/analyzer.md) and [labs from GitHub](docs/github.md).
+Their [results](docs/results.md) will be one table.

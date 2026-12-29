@@ -212,7 +212,7 @@ waiting.
 | | |
 |---|---|
 | One lab | about 15 minutes on GitHub (estimate: 8 to 11 for the lab as on the laptop, the rest for setup) |
-| `all`, 17 labs and the last job | about 4 hours, 260 minutes |
+| `all`, 17 labs and the last job | about 4 hours, 260 minutes. A slow [AWS analyzer](analyzer.md) could add 40 |
 | In GitHub's money, at [$0.006 a minute](https://docs.github.com/en/billing/reference/actions-runner-pricing) | about $1.60 |
 | Free each month for a private repository | [$12](https://docs.github.com/en/billing/concepts/product-billing/github-actions#included-compute-usage-and-storage), which is 2,000 minutes |
 

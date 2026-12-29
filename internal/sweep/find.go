@@ -154,8 +154,9 @@ func findMachines(ctx context.Context, client API, add addFunc) error {
 		})
 }
 
-// A lab never has a NAT gateway, elastic address or VPC endpoint, and our role cannot
-// make one. An internet gateway it has only for some planted leaks. They cost money while idle, so the hourly check must still see them.
+// Only some planted leaks have an internet gateway. A lab never has a NAT gateway, elastic
+// address or VPC endpoint, and our role cannot make one. Those three cost money while idle,
+// so the hourly check must still see them.
 func findGateways(ctx context.Context, client API, add addFunc) error {
 	err := pages(ctx, ec2.NewDescribeInternetGatewaysPaginator(client, &ec2.DescribeInternetGatewaysInput{}),
 		func(page *ec2.DescribeInternetGatewaysOutput) {
