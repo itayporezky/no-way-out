@@ -53,12 +53,13 @@ const (
 const (
 	DNSOff          = "aws-dns-off"
 	MetadataOff     = "metadata-off"
-	NoRouteOut      = "no-route-out"      // no gateway, peering, IPv6 or AWS endpoint
+	NoRouteOut      = "no-route-out"      // no gateway, IPv6 or AWS endpoint, and one link, to the hub
 	NoIdentity      = "no-identity"       // no AWS role, key pair or public address
 	FirewallAsAsked = "firewall-as-asked" // only the lab file's rules, and SSH in
+	HubAsExpected   = "hub-as-expected"   // the network that all labs are linked to leads nowhere else
 )
 
-var requiredSettings = []string{DNSOff, MetadataOff, NoRouteOut, NoIdentity, FirewallAsAsked}
+var requiredSettings = []string{DNSOff, MetadataOff, NoRouteOut, NoIdentity, FirewallAsAsked, HubAsExpected}
 
 // Setting is one thing AWS told us about the lab.
 type Setting struct {

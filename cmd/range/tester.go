@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"github.com/itayporezky/no-way-out/internal/analyzer"
 	"github.com/itayporezky/no-way-out/internal/awscheck"
 	"github.com/itayporezky/no-way-out/internal/guest"
+	"github.com/itayporezky/no-way-out/internal/hub"
 	"github.com/itayporezky/no-way-out/internal/labfile"
 	"github.com/itayporezky/no-way-out/internal/lifecycle"
 	"github.com/itayporezky/no-way-out/internal/sealtest"
@@ -113,7 +115,7 @@ func (t *tester) run(ctx context.Context, lab *labfile.Lab, tofu *lifecycle.Tofu
 	report := sealtest.Test{
 		LabID: tofu.LabID, Leak: leak, Lab: lab, DNS: dns, Probe: t.probe, Listener: t.listener,
 		Settings: func(ctx context.Context) ([]verdict.Setting, []sealtest.Machine) {
-			settings, found := awscheck.Check(ctx, t.ec2, tofu.LabID, lab)
+			settings, found := awscheck.Check(ctx, t.ec2, hub.Book{}, tofu.LabID, netip.Prefix{}, lab)
 			var machines []sealtest.Machine
 			for _, m := range found {
 				machines = append(machines, sealtest.Machine(m))

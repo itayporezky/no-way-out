@@ -88,7 +88,7 @@ func checkMetadata(s *setting, instances []types.Instance) {
 
 // checkIdentity needs no list of elastic addresses. One that is in use shows up on the
 // network interface that it leads to.
-func (c *checker) checkIdentity(s *setting, instances []types.Instance, interfaces []types.NetworkInterface) {
+func (c *checker) checkIdentity(s *setting, instances []types.Instance, cards []types.NetworkInterface) {
 	for _, i := range instances {
 		id := aws.ToString(i.InstanceId)
 		if i.IamInstanceProfile != nil {
@@ -101,7 +101,7 @@ func (c *checker) checkIdentity(s *setting, instances []types.Instance, interfac
 			s.wrong("%s has a public address", id)
 		}
 	}
-	for _, n := range interfaces {
+	for _, n := range cards {
 		public := n.Association != nil
 		for _, address := range n.PrivateIpAddresses { // one interface can have several
 			public = public || address.Association != nil

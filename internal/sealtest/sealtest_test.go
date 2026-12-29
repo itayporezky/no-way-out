@@ -55,7 +55,7 @@ func newWorld(t *testing.T) *world {
 
 func goodSettings() []verdict.Setting {
 	var settings []verdict.Setting
-	for _, name := range []string{verdict.DNSOff, verdict.MetadataOff, verdict.NoRouteOut, verdict.NoIdentity, verdict.FirewallAsAsked} {
+	for _, name := range []string{verdict.DNSOff, verdict.MetadataOff, verdict.NoRouteOut, verdict.NoIdentity, verdict.FirewallAsAsked, verdict.HubAsExpected} {
 		settings = append(settings, verdict.Setting{Name: name, Status: verdict.AsExpected})
 	}
 	return settings

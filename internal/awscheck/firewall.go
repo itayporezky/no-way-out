@@ -12,37 +12,48 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
 )
 
-// The security groups of terraform/lab, without "lab-<lab_id>-" in front. Each machine
-// also has its own, see ownGroup.
 const (
-	endpointGroup = "endpoint"
+	// As in terraform/lab, without "lab-<lab_id>-" in front. Each machine also has a group
+	// of its own, see ownGroup.
 	machinesGroup = "machines"
+	hubGroup      = "hub"     // that of the tunnel endpoint
 	defaultGroup  = "default" // AWS makes one in every network
 )
 
 func ownGroup(machine string) string { return "machine-" + machine }
 
-// checkGroups compares the groups and their rules with the lab file. It returns the short
-// names of the groups that belong here, by ID, or nil if AWS did not list the groups.
-func (c *checker) checkGroups(s *setting) map[string]string {
+// checkGroups compares the groups and their rules with the lab file, and those of the hub
+// with the one that it should have. It returns the short names of the groups that belong
+// here, by ID, or nil if AWS did not list the groups.
+func (c *checker) checkGroups(s, hub *setting) map[string]string {
 	groups, err := list(c.ctx, ec2.NewDescribeSecurityGroupsPaginator(c.client, &ec2.DescribeSecurityGroupsInput{}),
 		func(p *ec2.DescribeSecurityGroupsOutput) []types.SecurityGroup { return p.SecurityGroups })
 	if err != nil {
 		s.unknown("security groups", err)
+		hub.unknown("security groups", err)
 		return nil // rules and interfaces only have group IDs
 	}
 
-	missing := map[string]bool{endpointGroup: true, machinesGroup: true}
+	missing := map[string]bool{machinesGroup: true}
 	for name := range c.lab.Machines {
 		missing[ownGroup(name)] = true
 	}
 	short := map[string]string{}
-	var filled []string // the groups whose rules we compare
+	filled := []string{c.book.SecurityGroupID} // the groups whose rules we compare
 	for _, g := range groups {
+		id, full := aws.ToString(g.GroupId), aws.ToString(g.GroupName)
+		if c.inHub(g.VpcId) {
+			// Its default group is only used by what is in it, as below
+			if id == c.book.SecurityGroupID {
+				short[id] = hubGroup
+			} else if full != defaultGroup {
+				hub.wrong("%s is not the hub's security group", id)
+			}
+			continue
+		}
 		if !c.ours(g.VpcId) {
 			continue
 		}
-		id, full := aws.ToString(g.GroupId), aws.ToString(g.GroupName)
 		// AWS fills the default group with "allow everything out", and our role may not
 		// change it. It only does something for what is in it, and that must be nothing.
 		if full == defaultGroup {
@@ -62,31 +73,43 @@ func (c *checker) checkGroups(s *setting) map[string]string {
 		s.wrong("the security group %s is missing", name)
 	}
 
-	c.compareRules(s, filled, short)
+	if short[c.book.SecurityGroupID] == "" {
+		hub.wrong("the hub's security group is missing")
+	}
+
+	c.checkRules(s, hub, filled, short)
 	return short
 }
 
-func (c *checker) compareRules(s *setting, groups []string, short map[string]string) {
-	want := map[string]bool{
-		"endpoint out tcp 22-22 machines": true,
-		"machines in tcp 22-22 endpoint":  true,
-	}
+func (c *checker) checkRules(s, hub *setting, groups []string, short map[string]string) {
+	want := map[string]bool{"machines in tcp 22-22 hub": true}
 	for _, r := range c.lab.Allow {
 		ports := fmt.Sprintf("%s %d-%d", r.Protocol, r.Port, r.Port)
 		want[fmt.Sprintf("%s out %s %s", ownGroup(r.From), ports, ownGroup(r.To))] = true
 		want[fmt.Sprintf("%s in %s %s", ownGroup(r.To), ports, ownGroup(r.From))] = true
 	}
 
-	if len(groups) == 0 {
-		return // already reported, and a filter without values is not a question
-	}
 	rules, err := list(c.ctx, ec2.NewDescribeSecurityGroupRulesPaginator(c.client, &ec2.DescribeSecurityGroupRulesInput{
 		Filters: []types.Filter{{Name: aws.String("group-id"), Values: groups}},
 	}), func(p *ec2.DescribeSecurityGroupRulesOutput) []types.SecurityGroupRule { return p.SecurityGroupRules })
 	if err != nil {
 		s.unknown("firewall rules", err)
+		hub.unknown("firewall rules", err)
 		return
 	}
+	var ofLab, ofHub []types.SecurityGroupRule
+	for _, r := range rules {
+		if aws.ToString(r.GroupId) == c.book.SecurityGroupID {
+			ofHub = append(ofHub, r)
+		} else {
+			ofLab = append(ofLab, r)
+		}
+	}
+	compareRules(s, ofLab, short, want)
+	compareRules(hub, ofHub, short, map[string]bool{"hub out tcp 22-22 " + labRanges.String(): true})
+}
+
+func compareRules(s *setting, rules []types.SecurityGroupRule, short map[string]string, want map[string]bool) {
 	for _, r := range rules {
 		text := ruleText(r, short)
 		if !want[text] {
@@ -115,35 +138,18 @@ func ruleText(r types.SecurityGroupRule, short map[string]string) string {
 		aws.ToInt32(r.FromPort), aws.ToInt32(r.ToPort), other)
 }
 
-// checkMembers makes sure that everything with an address in the network is a machine
-// of the lab or the tunnel endpoint, with exactly the groups it should have.
-func checkMembers(s *setting, short map[string]string, machines []Machine, interfaces []types.NetworkInterface, tunnel []types.Ec2InstanceConnectEndpoint) {
-	want := map[string][]string{} // interface or machine ID to its groups
-	var tunnelCards []string
-	if len(tunnel) != 1 {
-		s.wrong("the network has %d tunnel endpoints, not 1", len(tunnel))
-	}
-	for _, e := range tunnel {
-		id := aws.ToString(e.InstanceConnectEndpointId)
-		if e.State != types.Ec2InstanceConnectEndpointStateCreateComplete {
-			s.unclear("%s is %s", id, e.State)
-		}
-		if aws.ToBool(e.PreserveClientIp) {
-			s.wrong("%s passes on the addresses of its users", id)
-		}
-		for _, n := range e.NetworkInterfaceIds {
-			want[n] = []string{endpointGroup}
-			tunnelCards = append(tunnelCards, n)
-		}
-	}
+// checkMembers makes sure that everything with an address in the network is a machine of
+// the lab, with exactly the groups it should have.
+func checkMembers(s *setting, short map[string]string, machines []Machine, cards []types.NetworkInterface) {
+	want := map[string][]string{} // machine ID to its groups
 	for _, m := range machines {
 		want[m.InstanceID] = []string{ownGroup(m.Name), machinesGroup}
 	}
 
 	seen := map[string]int{}
-	for _, n := range interfaces {
+	for _, n := range cards {
 		id := aws.ToString(n.NetworkInterfaceId)
-		owner := cmp.Or(machineOf(n), id)
+		owner := machineOf(n)
 		groups, known := want[owner]
 		if !known {
 			s.wrong("%s belongs to no machine of the lab", id)
@@ -159,13 +165,8 @@ func checkMembers(s *setting, short map[string]string, machines []Machine, inter
 			s.wrong("%s has the security groups %v, not %v", id, got, groups)
 		}
 		// Off means that a machine may pass on traffic of others, as a router does
-		if owner != id && !aws.ToBool(n.SourceDestCheck) {
+		if !aws.ToBool(n.SourceDestCheck) {
 			s.wrong("%s may pass on traffic of other machines", id)
-		}
-	}
-	for _, id := range tunnelCards {
-		if seen[id] == 0 {
-			s.unclear("AWS does not show %s of the tunnel endpoint", id)
 		}
 	}
 	for _, m := range machines {

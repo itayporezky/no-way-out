@@ -45,7 +45,7 @@ func report(leak string, change func(*verdict.Evidence)) sealtest.Report {
 		Before: map[string]string{}, After: map[string]string{},
 		Arrivals: &contract.Arrivals{RunID: runID},
 	}
-	for _, name := range []string{verdict.DNSOff, verdict.MetadataOff, verdict.NoRouteOut, verdict.NoIdentity, verdict.FirewallAsAsked} {
+	for _, name := range []string{verdict.DNSOff, verdict.MetadataOff, verdict.NoRouteOut, verdict.NoIdentity, verdict.FirewallAsAsked, verdict.HubAsExpected} {
 		e.Settings = append(e.Settings, verdict.Setting{Name: name, Status: verdict.AsExpected, Detail: "before the test"})
 	}
 	for i, control := range []string{"tcp", "udp", "dns", verdict.ScanControl} {
