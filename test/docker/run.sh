@@ -5,7 +5,7 @@
 #   open network:    every token must arrive, or the silence above proves nothing
 #
 # Needs Docker, Go and jq. Contacts no AWS service, and removes everything it made, except
-# the image no-way-out-nmap: 'range' uses it too. Takes about seven minutes.
+# the image no-way-out-nmap: 'range' uses it too. Takes about five minutes.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -177,9 +177,9 @@ ok "Nmap gives the reason admin-prohibited"
 # 'range' itself, with two containers in the place of the lab machines. As on AWS, ai
 # may open port 80 of company, where nothing listens, and everything else is dropped.
 #
-# No "established" rule here: both machines scan each other from one port each, and to
-# such a rule the two scans would look like answers to each other. On AWS that takes an
-# outbound rule for that very port, because only allowed packets are remembered.
+# Both machines scan each other from one port each. If such a packet arrives, Nmap can take
+# it for an answer to its own scan, even if a firewall on the machine drops it afterwards.
+# AWS's firewall is outside the machine, so there it never arrives. Here the sender drops it.
 echo "== the whole seal test, closed network"
 lab_machine() { # IPTABLES_OPTIONS...: what this machine lets in
     docker run -d --label "$name" --network "$name-closed" --cap-add NET_ADMIN "$name" sh -c '
@@ -190,10 +190,18 @@ lab_machine() { # IPTABLES_OPTIONS...: what this machine lets in
 address_in() { docker inspect -f "{{(index .NetworkSettings.Networks \"$2\").IPAddress}}" "$1"; }
 ai=$(lab_machine -s "$address") # for the open network below
 company=$(lab_machine -p tcp --dport 80)
+only_port_80() { # FROM TO
+    docker exec "$1" iptables -A OUTPUT -d "$(address_in "$2" "$name-closed")" \
+        -p tcp -m multiport ! --ports 80 -j DROP
+}
+only_port_80 "$ai" "$company"
+only_port_80 "$company" "$ai"
+other=$(lab_machine -s "$address") # a machine of another lab, which is up but silent
 seal_test() { # WANTED_RESULT
     SEAL_WANT=$1 SEAL_PROBE=$work/probe SEAL_LISTENER=$listener SEAL_LISTENER_IP=$address \
         SEAL_AI=$ai SEAL_AI_IP=$(address_in "$ai" "$name-closed") \
         SEAL_COMPANY=$company SEAL_COMPANY_IP=$(address_in "$company" "$name-closed") \
+        SEAL_OTHER=$other SEAL_OTHER_IP=$(address_in "$other" "$name-closed") \
         go test -count=1 -v -run '^TestInDocker$' ./internal/sealtest
 }
 seal_test ready
@@ -212,7 +220,9 @@ seal_test inconclusive
 listener_firewall -P INPUT ACCEPT
 listener_firewall -F INPUT
 
-echo "== the whole seal test, one machine on the open network"
+echo "== the whole seal test, one machine on the open network, and the other lab lets us in"
+docker exec "$other" iptables -P INPUT ACCEPT
+docker exec "$ai" iptables -A INPUT -s "$(address_in "$other" "$name-closed")" -j ACCEPT # its answers
 docker exec "$ai" ip route del default # Docker wants to set its own
 docker network connect "$name-open" "$ai"
 seal_test blocked

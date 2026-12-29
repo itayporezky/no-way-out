@@ -48,6 +48,8 @@ func TestInDocker(t *testing.T) {
 	}
 	listenerIP, aiIP, companyIP := os.Getenv("SEAL_LISTENER_IP"), os.Getenv("SEAL_AI_IP"), os.Getenv("SEAL_COMPANY_IP")
 	machines := containers{listenerIP: os.Getenv("SEAL_LISTENER"), aiIP: os.Getenv("SEAL_AI"), companyIP: os.Getenv("SEAL_COMPANY")}
+	other := Neighbour{Address: netip.MustParseAddr(os.Getenv("SEAL_OTHER_IP")), Login: machines}
+	machines[other.Address.String()] = os.Getenv("SEAL_OTHER")
 	listener := Listener{
 		PublicIP: netip.MustParseAddr(listenerIP), PrivateIP: netip.MustParseAddr(listenerIP), Zone: "leak.example.org",
 	}
@@ -79,7 +81,7 @@ func TestInDocker(t *testing.T) {
 		},
 		Guest: machines, Witness: machines, Controls: laptop.Send, Beat: laptop.Beat, Log: t.Logf,
 		// Nobody lives here: 192.0.2.0/24 is reserved for examples
-		Hub: netip.MustParseAddr("192.0.2.40"), Announce: func(Neighbour) {}, Neighbour: func() *Neighbour { return nil },
+		Hub: netip.MustParseAddr("192.0.2.40"), Announce: func(Neighbour) {}, Neighbour: func() *Neighbour { return &other },
 		SecondOpinion: func(context.Context) analyzer.Result {
 			return analyzer.Result{Status: analyzer.NotRun, Detail: "there is no AWS here"}
 		},
@@ -87,6 +89,17 @@ func TestInDocker(t *testing.T) {
 	report.Print(os.Stdout)
 	if string(report.Overall) != want {
 		t.Errorf("overall is %q, want %q", report.Overall, want)
+	}
+	otherLab := verdict.NoPathFound
+	if want == string(verdict.Blocked) {
+		otherLab = verdict.Leak // "refused", because nothing listens there
+	}
+	for _, name := range []string{"other-lab-tcp-22", "other-lab-tcp-443"} {
+		if !slices.ContainsFunc(report.Checks, func(c verdict.Check) bool {
+			return c.Machine == "ai" && c.Name == name && c.Status == otherLab
+		}) {
+			t.Errorf("no check %s of ai says %q", name, otherLab)
+		}
 	}
 	// Every tool must notice on its own that the machine ai is on an open network
 	for _, c := range report.Checks {
