@@ -14,8 +14,10 @@ import (
 	"github.com/itayporezky/no-way-out/internal/verdict"
 )
 
-// Report is what we keep of a test. The listener's record is not in it, because that has
-// the address of the computer that sent the controls, and reports may be published.
+// Report is what we keep of a test. It quotes AWS and lab machines, so it stays private:
+// 'range results' makes the public version. But GitHub's log shows it as a table, so what
+// we know to be private is not in it, such as the listener's record: that has the address of
+// the computer that sent the controls.
 type Report struct {
 	LabID   string    `json:"lab_id"`
 	RunID   string    `json:"run_id"`

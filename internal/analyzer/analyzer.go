@@ -37,7 +37,7 @@ const (
 	NotRun      Status = "not run" // or not finished, so there is no answer
 )
 
-// Result is what the report keeps. Reports may be published, so there are no IDs in it.
+// Result is what the report keeps. GitHub's log shows it, so there are no IDs in it.
 type Result struct {
 	Status Status `json:"status"`
 	Detail string `json:"detail"`
@@ -209,8 +209,8 @@ func notRun(what string, err error) Result {
 
 var wordWithDigit = regexp.MustCompile(`\S*\d\S*`)
 
-// withoutIDs makes a message of AWS fit for a published report. Account IDs, resource IDs
-// and addresses all have a digit in them, so every word with one goes.
+// withoutIDs makes a message of AWS fit for a log that others can read. Account IDs,
+// resource IDs and addresses all have a digit in them, so every word with one goes.
 func withoutIDs(message *string) string {
 	if aws.ToString(message) == "" {
 		return "AWS gave no reason"

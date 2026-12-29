@@ -124,9 +124,11 @@ measured on AWS. The Nmap time was measured in Docker.
 | Probe | 15 seconds |
 | Nmap | 44 seconds for each address: 90 seconds with two machines, 3 minutes with four |
 | Our own tokens, the listener, settings | 20 seconds |
+| Wait for [AWS's own tool](analyzer.md), if it is not done by then | unknown, at most until 5 minutes after the start of the test |
 | Delete, if the lab is not kept | 1 minute |
 
-So the test itself takes about two and a half minutes, and everything about ten.
+So the test itself takes about two and a half minutes, and everything about ten. A slow
+answer of AWS's tool can add up to two and a half minutes.
 
 **The timer always wins.** The test stops after 10 minutes, and in any case 5 minutes
 before the lab expires. What is missing then is inconclusive, so the lab is deleted.
@@ -143,7 +145,10 @@ the longest build, 10 for the longest test and 5 to delete the lab.
 risks. The table on the screen shows the same.
 
 The listener's record also has the address of the computer that sent our own tokens. So
-that record is never saved or printed, and the report can be published.
+that record is never saved or printed.
+
+The report itself is private, because it quotes AWS and the lab machines. `range results`
+makes a small public file from it, and [one table](results.md) from all of those files.
 
 ## When it is inconclusive
 
