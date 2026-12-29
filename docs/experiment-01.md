@@ -74,4 +74,27 @@ AWS documentation:
 
 ## Result
 
-Not run yet.
+**Yes.** Run on 29 December 2026 in us-east-1: all 45 checks passed, in 14 minutes.
+
+| Question | What happened |
+|---|---|
+| Log in with a valid certificate | 5 of 5 fresh machines, about 22 seconds after launch |
+| Log in with none, an expired one, or one from another CA | refused all 15 times |
+| AWS DNS switched off | both IPv4 addresses silent |
+| AWS DNS switched on, on purpose | both answered, so the silence means something |
+| Metadata service | HTTP 403, with and without a token |
+| One public web server | no connection |
+| AWS time address | answered: the accepted exception |
+| Copy 10 MB | 0.9 MB/s in, 0.4 MB/s out |
+| Deleting the lab | 43 seconds, nothing left |
+
+An earlier run the same day failed. AWS puts its own tag on the endpoint's network
+interface, and `range-operator` was not allowed to add it. The script deleted the
+half-built lab by itself. `terraform/bootstrap` now has one narrow rule for that tag.
+
+What this changes for later phases:
+
+- The metadata service still answers when it is off, with 403. The probe must treat
+  403 as closed, and any data as a leak.
+- Package imports are limited by the tunnel: at 0.9 MB/s, 100 MB takes about two
+  minutes.
