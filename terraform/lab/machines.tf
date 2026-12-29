@@ -36,14 +36,15 @@ resource "aws_instance" "machine" {
 
   subnet_id                   = aws_subnet.lab.id
   vpc_security_group_ids      = [aws_security_group.machines.id, aws_security_group.machine[each.key].id]
-  associate_public_ip_address = false
+  associate_public_ip_address = local.leads_out # only for a leak, see leaks.tf
 
   # A machine that powers itself off is deleted, not kept and paid for
   instance_initiated_shutdown_behavior = "terminate"
 
   # Every machine could otherwise ask 169.254.169.254 about itself and its account
   metadata_options {
-    http_endpoint = "disabled"
+    http_endpoint = var.leak == "metadata-on" ? "enabled" : "disabled"
+    http_tokens   = var.leak == "metadata-on" ? "required" : null # only the newer version, IMDSv2
   }
 
   # No tags here. The provider sends default_tags for the disk inside the launch
@@ -54,7 +55,12 @@ resource "aws_instance" "machine" {
     volume_size = 20 # GB, at least the size of the image
   }
 
-  tags = { Name = "${var.lab_id}-${each.key}" }
+  # The role may switch the metadata service on only for a machine with this leak tag
+  tags = merge({ Name = "${var.lab_id}-${each.key}" }, var.leak == "none" ? {} : { leak = var.leak })
+
+  # AWS does not let go of an internet gateway while a machine has a public address. So
+  # the machines must be deleted first, which means created last.
+  depends_on = [aws_internet_gateway.leak]
 
   # Without this, the first apply after a new image was built would replace a
   # running machine. Replacing one on purpose, with -replace, uses the new image.

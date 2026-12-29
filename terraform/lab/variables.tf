@@ -60,7 +60,7 @@ variable "leak" {
   default     = "none"
 
   validation {
-    condition     = contains(["none", "dns-on"], var.leak)
-    error_message = "Use none or dns-on."
+    condition     = contains(["none", "dns-on", "metadata-on", "internet-route", "port-8443"], var.leak)
+    error_message = "Use none, dns-on, metadata-on, internet-route or port-8443."
   }
 }

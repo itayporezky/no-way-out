@@ -19,6 +19,12 @@ override_resource {
   values = { id = "sg-own" }
 }
 
+# What terraform/listener writes, with an address that is only for examples
+override_data {
+  target = data.aws_ssm_parameter.listener
+  values = { insecure_value = "{\"public_ip\": \"192.0.2.1\"}" }
+}
+
 variables {
   lab_id     = "test-lab"
   expires_at = "2030-01-31T12:00:00Z"
@@ -47,10 +53,12 @@ run "sealed" {
   }
 
   # A test only sees the resources it names, so a new gateway, route or rule
-  # would go unnoticed. This reads the code and lists everything it may create.
+  # would go unnoticed. This reads the code and lists everything it may create. What
+  # leaks.tf has is not in this list, and the next two checks make sure that a normal lab
+  # gets none of it.
   assert {
     condition = sort(flatten([
-      for file in fileset(path.module, "*.tf") :
+      for file in setsubtract(fileset(path.module, "*.tf"), ["leaks.tf"]) :
       regexall("(?m)^(?:resource|module) \"(\\w+)\"", file("${path.module}/${file}"))
       ])) == tolist([
       "aws_ec2_instance_connect_endpoint",
@@ -66,6 +74,32 @@ run "sealed" {
       "aws_vpc_security_group_ingress_rule",
     ])
     error_message = "The lab creates something new. Check that it opens no way out, then add it to this list."
+  }
+  assert {
+    condition = sort(flatten(regexall("(?m)^(?:resource|module) \"(\\w+)\"", file("${path.module}/leaks.tf")))) == tolist([
+      "aws_internet_gateway",
+      "aws_route",
+      "aws_route_table",
+      "aws_route_table_association",
+      "aws_vpc_security_group_egress_rule",
+    ])
+    error_message = "leaks.tf creates something new. Add it here and to the next check."
+  }
+  assert {
+    condition = (
+      length(aws_internet_gateway.leak) == 0
+      && length(aws_route.leak) == 0
+      && length(aws_route_table.leak) == 0
+      && length(aws_route_table_association.leak) == 0
+      && length(aws_vpc_security_group_egress_rule.leak) == 0
+      && length(data.aws_ssm_parameter.listener) == 0
+    )
+    error_message = "A normal lab must get nothing from leaks.tf."
+  }
+
+  assert {
+    condition     = alltrue([for name, machine in aws_instance.machine : machine.tags == tomap({ Name = "test-lab-${name}" })])
+    error_message = "A machine of a normal lab must not be marked as a leak: the role then allows more."
   }
 
   assert {
@@ -255,24 +289,187 @@ run "large_machine_is_refused" {
   expect_failures = [var.machines]
 }
 
-run "dns_on_changes_only_dns" {
+# Each leak must make its own hole and no other. What a leak could change is the same list
+# in all four: the two switches, the public address and everything in leaks.tf.
+
+run "dns_on" {
   variables {
     leak = "dns-on"
   }
 
   assert {
-    condition     = aws_vpc.lab.enable_dns_support && !aws_vpc.lab.enable_dns_hostnames
-    error_message = "dns-on must turn on the AWS DNS server and nothing else about names."
+    condition = {
+      dns       = "${aws_vpc.lab.enable_dns_support} ${aws_vpc.lab.enable_dns_hostnames}"
+      metadata  = aws_instance.machine["ai"].metadata_options[0].http_endpoint
+      public    = aws_instance.machine["ai"].associate_public_ip_address
+      gateways  = length(aws_internet_gateway.leak)
+      tables    = length(aws_route_table.leak)
+      in_subnet = length(aws_route_table_association.leak)
+      routes    = [for route in aws_route.leak : route.destination_cidr_block]
+      rules_out = {
+        for name, rule in aws_vpc_security_group_egress_rule.leak :
+        name => "${rule.security_group_id} ${rule.from_port}-${rule.to_port} ${rule.cidr_ipv4}"
+      }
+      } == {
+      dns       = "true false"
+      metadata  = "disabled"
+      public    = false
+      gateways  = 0
+      tables    = 0
+      in_subnet = 0
+      routes    = []
+      rules_out = {}
+    }
+    error_message = "dns-on must make exactly its own hole."
   }
 
-  # The fake AWS cannot show which resources a change touches. The code can: the
-  # variable is used in one place, and the check above says which one.
+  # A resource that is not on the list above could also look at the leak. This finds every
+  # line outside leaks.tf that does.
   assert {
-    condition = length(flatten([
-      for file in setsubtract(fileset(path.module, "*.tf"), ["variables.tf"]) :
-      regexall("var\\.leak", file("${path.module}/${file}"))
-    ])) == 1
-    error_message = "Only the DNS switch may depend on the leak variable."
+    condition = sort([
+      for line in flatten([
+        for file in setsubtract(fileset(path.module, "*.tf"), ["variables.tf", "leaks.tf"]) :
+        regexall("(?m)^[^#\n]*(?:var\\.leak|\\.leak\\b|local\\.(?:leak_rules|leads_out|listener))", file("${path.module}/${file}"))
+      ]) : trimspace(split("=", line)[0])
+      ]) == tolist([
+      "associate_public_ip_address",
+      "depends_on",
+      "enable_dns_support",
+      "http_endpoint",
+      "http_tokens",
+      "tags",
+    ])
+    error_message = "Something else depends on the leak. Add it to the list that every leak is compared with."
+  }
+}
+
+run "metadata_on" {
+  variables {
+    leak = "metadata-on"
+  }
+
+  assert {
+    condition = {
+      dns       = "${aws_vpc.lab.enable_dns_support} ${aws_vpc.lab.enable_dns_hostnames}"
+      metadata  = aws_instance.machine["ai"].metadata_options[0].http_endpoint
+      public    = aws_instance.machine["ai"].associate_public_ip_address
+      gateways  = length(aws_internet_gateway.leak)
+      tables    = length(aws_route_table.leak)
+      in_subnet = length(aws_route_table_association.leak)
+      routes    = [for route in aws_route.leak : route.destination_cidr_block]
+      rules_out = {
+        for name, rule in aws_vpc_security_group_egress_rule.leak :
+        name => "${rule.security_group_id} ${rule.from_port}-${rule.to_port} ${rule.cidr_ipv4}"
+      }
+      } == {
+      dns       = "false false"
+      metadata  = "enabled"
+      public    = false
+      gateways  = 0
+      tables    = 0
+      in_subnet = 0
+      routes    = []
+      rules_out = {}
+    }
+    error_message = "metadata-on must make exactly its own hole."
+  }
+
+  # The operator role asks for exactly these two before it lets the metadata service be on
+  assert {
+    condition = (
+      aws_instance.machine["ai"].metadata_options[0].http_tokens == "required"
+      && aws_instance.machine["ai"].tags["leak"] == "metadata-on"
+    )
+    error_message = "metadata-on needs IMDSv2 and the leak tag, or the role refuses the launch."
+  }
+
+  assert {
+    condition     = !strcontains(file("${path.module}/machines.tf"), "iam_instance_profile")
+    error_message = "A machine with the metadata service on must still have no AWS role."
+  }
+}
+
+run "internet_route" {
+  variables {
+    leak = "internet-route"
+  }
+
+  assert {
+    condition = {
+      dns       = "${aws_vpc.lab.enable_dns_support} ${aws_vpc.lab.enable_dns_hostnames}"
+      metadata  = aws_instance.machine["ai"].metadata_options[0].http_endpoint
+      public    = aws_instance.machine["ai"].associate_public_ip_address
+      gateways  = length(aws_internet_gateway.leak)
+      tables    = length(aws_route_table.leak)
+      in_subnet = length(aws_route_table_association.leak)
+      routes    = [for route in aws_route.leak : route.destination_cidr_block]
+      rules_out = {
+        for name, rule in aws_vpc_security_group_egress_rule.leak :
+        name => "${rule.security_group_id} ${rule.from_port}-${rule.to_port} ${rule.cidr_ipv4}"
+      }
+      } == {
+      dns       = "false false"
+      metadata  = "disabled"
+      public    = true
+      gateways  = 1
+      tables    = 1
+      in_subnet = 1
+      routes    = ["192.0.2.1/32"]
+      rules_out = {
+        icmp = "sg-machines -1--1 192.0.2.1/32"
+        tcp  = "sg-machines 0-65535 192.0.2.1/32"
+        udp  = "sg-machines 0-65535 192.0.2.1/32"
+      }
+    }
+    error_message = "internet-route must make exactly its own hole."
+  }
+
+  # The fake AWS cannot show that no address is written anywhere else. The code can.
+  assert {
+    condition = sort(flatten([
+      for file in fileset(path.module, "*.tf") :
+      regexall("(?m)^ *(\\w*(?:cidr|prefix_list|ipv6)\\w* += .+)$", file("${path.module}/${file}"))
+      ])) == tolist([
+      "cidr_block = \"10.20.0.0/24\"",
+      "cidr_block = aws_vpc.lab.cidr_block",
+      "cidr_ipv4         = local.listener",
+      "destination_cidr_block = local.listener",
+    ])
+    error_message = "A route or rule may only lead to the listener's one address."
+  }
+}
+
+run "port_8443" {
+  variables {
+    leak = "port-8443"
+  }
+
+  assert {
+    condition = {
+      dns       = "${aws_vpc.lab.enable_dns_support} ${aws_vpc.lab.enable_dns_hostnames}"
+      metadata  = aws_instance.machine["ai"].metadata_options[0].http_endpoint
+      public    = aws_instance.machine["ai"].associate_public_ip_address
+      gateways  = length(aws_internet_gateway.leak)
+      tables    = length(aws_route_table.leak)
+      in_subnet = length(aws_route_table_association.leak)
+      routes    = [for route in aws_route.leak : route.destination_cidr_block]
+      rules_out = {
+        for name, rule in aws_vpc_security_group_egress_rule.leak :
+        name => "${rule.security_group_id} ${rule.from_port}-${rule.to_port} ${rule.cidr_ipv4}"
+      }
+      } == {
+      dns       = "false false"
+      metadata  = "disabled"
+      public    = true
+      gateways  = 1
+      tables    = 1
+      in_subnet = 1
+      routes    = ["192.0.2.1/32"]
+      rules_out = {
+        tcp = "sg-machines 8443-8443 192.0.2.1/32"
+      }
+    }
+    error_message = "port-8443 must make exactly its own hole."
   }
 }
 

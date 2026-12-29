@@ -1,5 +1,6 @@
 # A network with no way out: no internet gateway, NAT, IPv6 range, peering or
-# endpoints to AWS services. The only way in is the tunnel endpoint below.
+# endpoints to AWS services. The only way in is the tunnel endpoint below. leaks.tf can
+# make a hole in it, on purpose.
 #
 # AWS also makes a default security group in every VPC. It has no tags, so our
 # role may not change it, not even to empty it. That does not matter: a group
