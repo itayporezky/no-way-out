@@ -107,6 +107,25 @@ ssh-ca:
 image:
     images/build.sh
 
+# The same source gives the same file, so OpenTofu only updates the Lambda after a
+# real change. That needs one Go version, no local paths or git details inside the
+# program, and a fixed date in the zip. The tag lambda.norpc leaves out code for an
+# older Lambda runtime.
+
+# Build the Lambda for terraform/control: bin/janitor.zip
+janitor:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p bin/janitor
+    GOTOOLCHAIN=go$(awk '$1 == "go" { print $2 }' go.mod) CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
+        go build -trimpath -buildvcs=false -tags lambda.norpc -ldflags='-s -w' \
+        -o bin/janitor/bootstrap ./cmd/janitor
+    chmod 755 bin/janitor/bootstrap
+    TZ=UTC touch -d 2000-01-01T00:00:00 bin/janitor/bootstrap
+    rm -f bin/janitor.zip
+    TZ=UTC zip --quiet -X --junk-paths bin/janitor.zip bin/janitor/bootstrap
+    sha256sum bin/janitor.zip
+
 # Download the providers named in the lock files, without the real state.
 [private]
 init-tofu:
