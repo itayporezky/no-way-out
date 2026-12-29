@@ -174,9 +174,10 @@ run "without_a_repository" {
     error_message = "Except for EC2 settings, range-read may only see this project."
   }
 
-  # IAM's limit for the inline policies of one role
+  # IAM allows 10240 characters for all inline policies of a role together, and
+  # terraform/control adds one of up to 1000
   assert {
-    condition     = length(aws_iam_role_policy.operator.policy) < 10240
+    condition     = length(aws_iam_role_policy.operator.policy) <= 9240
     error_message = "The operator policy is too long for IAM."
   }
 }
