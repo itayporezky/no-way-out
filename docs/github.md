@@ -5,7 +5,7 @@ hand, on `main` only.
 
 | Workflow | What it does |
 |---|---|
-| `lab` | builds a lab, tests it, deletes it. `all` does that 17 times: 5 normal labs and 3 of each leak |
+| `lab` | builds labs, tests and deletes them. `all` does that with 17 labs, up to nine at the same time: 5 normal ones and 3 of each leak |
 | `nuke` | deletes everything of ours that `range nuke yes` deletes, then runs `range audit` |
 
 ## How the login works
@@ -15,8 +15,8 @@ repository and branch the job is from. AWS checks the signature and compares the
 the one line in the role's trust. Only this repository's `main` fits, so AWS refuses every
 other branch and every pull request ([how to see that](#other-branches-and-pull-requests)).
 
-- **Every job logs in for itself**, for 2 hours, the most that `range-operator` allows. One
-  login for all 17 labs would end in the middle.
+- **Every job logs in for itself**, for 2 hours, the most that `range-operator` allows. All labs
+  of a run share one job and one login, and `range` starts none that would outlast it.
 - **Only the jobs that need it may ask GitHub for that text** (`id-token: write`).
 - **The audit logs in as `range-read`.** It compares the account with the baseline, and
   `range-operator` may not read that. Whoever can leave something behind must not decide
@@ -53,36 +53,46 @@ the first line on, and
 ```bash
 gh workflow run lab.yml -f case=check-listener    # no lab: does the listener hear GitHub?
 gh workflow run lab.yml -f case=clean             # or dns-on, metadata-on, internet-route, port-8443
-gh workflow run lab.yml -f case=all               # about 4 hours
+gh workflow run lab.yml -f case=all               # 17 labs, about 15 minutes (an estimate)
 gh run list --workflow lab.yml                    # shows the run's number
 gh run watch RUN
 ```
 
-A lab job switches the listener on, checks that it hears this runner, builds the lab, tests
-it and deletes it. A last job switches the listener off, also after a failure or a cancel.
-If even that job fails, the listener switches itself off 8 hours after its start. Before a
-long run, make sure it is off (`just listener-off`), so that the 8 hours start with the run.
+The job switches the listener on, checks that it hears this runner, and then one `range`
+builds, tests and deletes all labs. A last job switches the listener off, also after a failure or a
+cancel. If even that job fails, the listener switches itself off 8 hours after its start.
 
-**A red job** means that the test did not end as it should: a normal lab that was not
-"no path found", or a leak that was not noticed for the right reason. The others go on.
+**Why one job and not one for each lab?** The labs share a tunnel endpoint that allows 20
+connections. Only one process can count them. It also saves the setup 16 times.
 
-**One at a time.** The jobs of a run follow each other, and a second run of `lab` or `nuke`
-waits for the first. Only one can wait: a third takes its place, and GitHub cancels the
-second. Before it builds, each job also waits up to 55 minutes until no other lab exists.
-A lab from the laptop may live for 2 hours, so delete that one first.
+**How many at once** depends on the runner's memory. We measured about 760 MB for one OpenTofu run
+with the AWS provider. So nine labs need about 7 GB when they are all built at the same moment.
+[A runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) has 16 GB
+for a public repository and 8 GB for a private one. The workflow looks, and takes 9 or 6.
 
-**Repeat a failed lab** with *Re-run failed jobs*, or `gh run rerun RUN --failed`. That also
-runs the last job again. The first result stays in the run, because a miss counts.
+**A red job** means that at least one lab did not end as it should: a normal lab that was not
+"no path found", or a leak that was not noticed for the right reason. The others go on, and the
+table at the end of the log says which one it was. The whole report of such a lab is above the table.
+
+**One run at a time.** A second run of `lab` or `nuke` waits for the first. Only one can wait: a
+third takes its place, and GitHub cancels the second. Before it builds, the job also waits up to 55
+minutes until no other lab exists. A lab from the laptop may live for 2 hours, so delete that one
+first. And do not start one while GitHub runs, because the two cannot count each other's
+connections.
+
+**Repeat a failed lab** with its own case, such as `case=dns-on`. *Re-run failed jobs* repeats
+all labs. The first result stays in the run, because a miss counts.
 
 ### Publish the results
 
-Each job uploads one small file, which GitHub keeps for 7 days. Bring them into the
-repository, on a branch as usual:
+The run's page on GitHub shows the table. The job also uploads one small file for each lab and
+one for the times of the run, which GitHub keeps for 7 days. Bring them into the repository, on a
+branch as usual:
 
 ```bash
 new=$(mktemp -d)
 gh run download RUN --dir "$new"
-mkdir -p results && cp "$new"/result-*/*.json results/ && rm -r "$new"
+mkdir -p results && cp "$new"/results-*/*.json results/ && rm -r "$new"
 just build && bin/range results      # writes docs/results.md
 ```
 
@@ -105,18 +115,18 @@ So nothing private may be in them today.
 A mask only finds the exact text. So look at the logs once before the repository becomes
 public, or delete them: `gh run delete RUN`.
 
-**The uploaded file is safe by its form.** `report.json` quotes AWS and the lab machines, so
-it stays on the runner and disappears with it. The public file has only a time, a number
-of seconds, and words from a list in `internal/results`. There is no field for any other text.
+**The uploaded files are safe by their form.** `report.json` quotes AWS and the lab machines, so
+it stays on the runner and disappears with it. A public file has only times, numbers, and words from
+a list in `internal/results`. There is no field for any other text.
 
 ## The runner's network
 
 The seal test sends tokens of its own from the runner. A runner is a normal virtual
 machine, and Linux ones are
 [in AWS or in Azure](https://docs.github.com/en/actions/concepts/runners/github-hosted-runners#cloud-hosts-used-by-github-hosted-runners),
-so two jobs can have different networks. That is why every job runs `range check-listener`
-before it builds anything. If the listener does not hear a job, that job fails after three
-minutes instead of fifteen.
+so two runs can have different networks. That is why the job runs `range check-listener`
+before it builds anything. If the listener does not hear the runner, the job fails before any
+lab exists.
 
 | Our own token | On a GitHub runner |
 |---|---|
@@ -142,11 +152,11 @@ give the order:
 
 We tried the first two rows on a laptop with a stand-in for `range`. So a cancel is the
 `kill -9` of [experiment 2](experiment-02.md), at a random moment. **We add no clean-up on
-purpose.** Deleting a lab takes more than a minute, and GitHub gives us ten seconds. The timer
-in AWS started before the lab did, and it deletes the lab without us.
+purpose.** Deleting a lab takes about a minute, and GitHub gives us ten seconds. Every lab
+has a timer of its own in AWS, which started before the lab did and deletes it without us.
 
-These labs live 45 minutes instead of 2 hours, so a cancelled one is gone after about 50.
-The next run waits for that.
+These labs live 45 minutes instead of 2 hours, so after a cancel all of them are gone after about
+50. The next run waits for that. Not tried yet: nine timers at nearly the same moment.
 
 **To test it**, do not touch the laptop's `range` meanwhile:
 
@@ -211,12 +221,12 @@ waiting.
 
 | | |
 |---|---|
-| One lab | about 15 minutes on GitHub (estimate: 8 to 11 for the lab as on the laptop, the rest for setup) |
-| `all`, 17 labs and the last job | about 4 hours, 260 minutes. A slow [AWS analyzer](analyzer.md) could add 40 |
-| In GitHub's money, at [$0.006 a minute](https://docs.github.com/en/billing/reference/actions-runner-pricing) | about $1.60 |
+| One lab | about 8 minutes on GitHub (estimate: 4 for the lab, the rest for setup) |
+| `all`, 17 labs and the last job | 15 to 20 minutes (estimate). A slow [AWS analyzer](analyzer.md) could add 10 |
+| In GitHub's money, at [$0.006 a minute](https://docs.github.com/en/billing/reference/actions-runner-pricing) | about 12 cents |
 | Free each month for a private repository | [$12](https://docs.github.com/en/billing/concepts/product-billing/github-actions#included-compute-usage-and-storage), which is 2,000 minutes |
 
-GitHub rounds every job up to a full minute. So seven full runs a month are free, if nothing
-else uses the allowance. A job may take [6 hours](https://docs.github.com/en/actions/reference/limits),
-and ours stop after 110 minutes. The whole run may take longer than 6 hours, because the limit
-is for each job.
+One after another, with a job for each, the same 17 labs would have taken about 4 hours.
+
+GitHub rounds every job up to a full minute. The lab job stops after 110 minutes, because its login
+ends after 120.

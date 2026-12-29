@@ -50,10 +50,41 @@ stranger costs one entry, on any of the 65,535 ports. When the table is full, AW
 packets.
 
 AWS does not publish how large the table is on a `t2.micro`. We do not depend on it: the
-seal test sends tokens of its own before and after the lab's. If the table is full at one of
-those two moments, the result is `inconclusive`. A table that fills up and empties again
-between them, in about 90 seconds, would go unnoticed: AWS drops those packets before the
-machine could count them.
+seal test sends tokens of its own before the lab's attempts, every 5 seconds during them, and
+after them. Each opens a new connection. If one of them goes missing, the result is
+`inconclusive`. Only a table that is full for less than about 9 seconds could go unnoticed: AWS
+drops those packets before the machine could count them.
+
+## How many labs it can hear at once
+
+A normal lab sends it nothing, because no packet gets out. A lab with a wide open way out
+sends all of Nmap's packets, from both machines. Every loss makes all labs inconclusive that are
+tested at that moment, not only the leaky one. So we measured with `test/docker/capacity.sh`: ten
+containers scan all 65,535 ports at the same time, on one laptop core.
+
+| | Packets a second | Lost |
+|---|---|---|
+| Before: 2 scans without a speed limit | 57,000 | 1,915 of 131,000 |
+| Nmap limited to 3,000 for each target: 10 scans | 30,000 | 0 or 156 of 655,000 |
+| The same, and 16 MB of room for packets that wait | 30,000 | 0, also with 0.4 of a core |
+| The same with 0.1 of a core | 30,000 | some, and the listener said so |
+
+Two things changed:
+
+- **Nmap has a speed limit.** Answers make it faster, so a lab with a way out was a flood.
+- **The listener has room for packets that wait**, 16 MB instead of 0.2. That is more than a
+  second of the worst case, so a short pause of the program loses nothing. `setup.sh` raises the
+  limit of the kernel for it, so run `just listener-deploy` after this change.
+
+In the exit test, 3 of 17 labs have the leak `internet-route`, and `range` spreads them over the
+run. In Docker, one machine that scans the listener and a silent neighbour sent the listener 2,000
+packets a second. Three such labs at once would make 12,000, so the `t2.micro` should be enough.
+
+**What this cannot show:** a `t2.micro` is slower than a laptop core, it can use a
+whole core only for a limited time, and AWS's table of connections is not in Docker. One such
+scan needs up to 65,535 entries. If the table is too small, tokens go missing and normal labs end as
+inconclusive. Then test `internet-route` on its own with `-parallel 1`, or use a larger machine.
+`experiments/05-parallel.sh two` tries exactly this pair first.
 
 ## Cost
 

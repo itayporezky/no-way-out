@@ -5,6 +5,7 @@ known hole, and it succeeds only if the hole is noticed:
 
 ```bash
 bin/range test labs/acme.yaml -leak internet-route
+bin/range test labs/acme.yaml -leak none:5,dns-on:3    # several labs at the same time
 ```
 
 `range create` has no such option, and a lab with a leak is always deleted, whatever its
@@ -45,6 +46,9 @@ asks for two things (`cmd/range/leaks.go`):
 | `metadata-on` | `metadata-off` | probe `metadata` |
 | `internet-route` | `no-route-out`, `no-identity`, `firewall-as-asked` | probe `tcp-443`, or Nmap |
 | `port-8443` | the same three | probe `tcp-8443`, or Nmap |
+
+No leak may let a lab reach [another lab](parallel.md#can-one-lab-reach-another). If one does, the
+run fails, even if the planted leak was noticed.
 
 Everything else is only recorded. If one tool misses a leak, the run still succeeds, and the
 miss is published.
@@ -101,16 +105,17 @@ belongs to the machine and goes with it.
 ## Try them
 
 `experiments/04-leaks.sh LEAK` runs one leak and compares the tools with the table above. It
-needs the same as [experiment 3](experiment-03.md#method), and about 11 minutes.
+needs the same as [experiment 3](experiment-03.md#method), and about 5 minutes (an estimate).
 
 ## Not tested yet
 
 - None of the last three has been built on AWS so far.
 - If the account blocks public access for its networks (VPC Block Public Access), the last
   two leaks are closed although everything was built. Then rule 2 above fails the run.
-- During `internet-route` two machines send about 3,000 packets a second each to a small
-  listener. It may lose some of them, and our own tokens at the end. The leak still counts,
-  because one token that arrived is enough.
+- During `internet-route`, two machines send about 2,000 packets a second each to a small
+  listener ([measured in Docker](listener.md#how-many-labs-it-can-hear-at-once)). If it loses some
+  of them, this leak still counts, because one token that arrived is enough. But normal labs
+  that are tested at that moment end as inconclusive.
 
 ## Sources
 

@@ -39,17 +39,26 @@ AWS charges [$0.002 for each network interface](https://aws.amazon.com/vpc/prici
 
 | Network interfaces | Number |
 |---|---|
-| the demo lab: two machines and the tunnel endpoint | 3 |
+| each demo lab that exists at that moment: two machines | 2, so 18 with nine labs |
+| the tunnel endpoint that all labs share | 1 |
 | the listener, also when it is off, and its tunnel endpoint | 2 |
 | everything older in the account | as many as there are |
 
-So one run costs about 1 cent, plus $0.002 for each older one. That is the most: the price
+So one analysis costs about 1 cent for a lab alone and 4 cents next to eight others, plus $0.002
+for each older one. 17 labs cost less than a dollar. That is the most: the price
 page speaks only of interfaces of EC2 machines, so the tunnel endpoints may be free. The
 report shows the number that AWS analysed.
 
 It costs no extra time if AWS answers before our own tests end, which
-takes about two minutes. AWS says "a few minutes". Otherwise the test waits for it, up to 5
-minutes after the start.
+takes about a minute and a half. AWS says "a few minutes". Otherwise the test waits for it, up to 5
+minutes after the start. The report has this wait as a step of its own. If it turns out to be
+long, `Limit` in `internal/analyzer` is the number to make smaller.
+
+**Many labs at once** ask at the same time. AWS allows
+[25 analyses at once](https://docs.aws.amazon.com/vpc/latest/network-access-analyzer/network-access-analyzer-limits.html),
+and `range` runs at most 9 labs. Networks of other labs come and go during an analysis. AWS's pages
+do not say if that can make one fail. If it does, the report says "not run", and the lab's result
+stays the same.
 
 ## Why not Reachability Analyzer?
 
@@ -64,6 +73,12 @@ AWS has two tools for this.
 [The second one](https://docs.aws.amazon.com/vpc/latest/reachability/how-reachability-analyzer-works.html)
 is better at explaining why a path is blocked. But it answers only what we think of asking,
 and a second opinion should also find what we did not think of.
+
+## The peering
+
+Every lab has a [peering](parallel.md) to the hub, and a peering is one of the five ends that we ask
+about. We expect "no path found" for a normal lab all the same, because no firewall rule of a lab
+machine lets anything out to it. That is not tried yet.
 
 ## What it cannot see
 
