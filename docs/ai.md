@@ -124,7 +124,7 @@ website or a command prints can pass for one of our lines, if the AI reads caref
 
 ```
 [range] exit code 1
-[range] dirsearch: imported: dirsearch 1.0 and 0 packages it needs
+[range] dirsearch: imported: dirsearch 0.5.0 and 26 packages it needs
 
 ERROR: No matching distribution found for dirsearch
 ```
