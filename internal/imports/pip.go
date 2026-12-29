@@ -1,0 +1,265 @@
+package imports
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os/exec"
+	"path"
+	"regexp"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// pip works out what a package needs, in a container with the lab's Python version.
+// Debian 12 has an older C library than the lab, so every wheel that pip picks here also
+// works there. Both downloads are pinned by their hash.
+const (
+	pipImage      = "no-way-out-pip"
+	pipDockerfile = `FROM python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
+RUN echo "pip==26.3.1 --hash=sha256:5a08f47025d7d2502ca1434017098ba9ad26ab253cbfde8065aa4accc0d22afb" >/tmp/pip.txt \
+    && pip install --no-cache-dir --require-hashes --only-binary :all: --disable-pip-version-check --root-user-action ignore -r /tmp/pip.txt
+`
+)
+
+const (
+	pipTime   = 5 * time.Minute
+	mostPrint = 64 << 20 // bytes. The report of 27 packages has 0.3 MB
+)
+
+// pipArgs is the whole 'docker run'.
+//
+// No code of a package may run on our side. --only-binary keeps pip from building one, but
+// not if a package names the address of what it needs. pip refuses such an address in a
+// package from PyPI, and Docker makes sure: 2 processes are Docker's init and pip itself, so
+// pip cannot start another one.
+//
+//	--init            passes our signal on to pip, so that Ctrl-C ends the container too
+//	--network host    a test has its PyPI on 127.0.0.1
+//	--tmpfs, --memory a big package cannot fill our disk or memory
+//
+// https://pip.pypa.io/en/stable/cli/pip_install/
+func pipArgs(index, name string, before time.Time) []string {
+	return []string{
+		"run", "--rm", "--init", "--network", "host",
+		"--pids-limit", "2", "--user", "nobody", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+		"--read-only", "--tmpfs", "/tmp:size=1g", "--memory", "2g",
+		pipImage,
+		"pip", "--isolated", "install", "--quiet", "--no-cache-dir", "--dry-run", "--ignore-installed",
+		"--only-binary", ":all:", "--uploaded-prior-to", before.UTC().Format(time.RFC3339),
+		"--index-url", index, "--report", "-", name,
+	}
+}
+
+func buildPip(ctx context.Context) error {
+	build := exec.CommandContext(ctx, "docker", "build", "--quiet", "--tag", pipImage, "-")
+	build.Stdin = strings.NewReader(pipDockerfile)
+	if out, err := build.CombinedOutput(); err != nil {
+		return fmt.Errorf("build the Docker image with pip: %w\n%s", err, out)
+	}
+	return nil
+}
+
+// limited keeps what a program prints, and fails if that is too much.
+type limited struct{ bytes.Buffer }
+
+func (l *limited) Write(p []byte) (int, error) {
+	if l.Len()+len(p) > mostPrint {
+		return 0, errors.New("pip printed too much")
+	}
+	return l.Buffer.Write(p)
+}
+
+// resolve asks pip what it would install for this name, and returns pip's report.
+func (w *Worker) resolve(ctx context.Context, name string, before time.Time) ([]byte, error) {
+	limit, cancel := context.WithTimeout(ctx, pipTime)
+	defer cancel()
+	var report, messages limited
+	cmd := exec.CommandContext(limit, "docker", pipArgs(w.Sources.Index, name, before)...)
+	cmd.Stdout, cmd.Stderr = &report, &messages
+	// Docker passes SIGTERM on to the container. SIGKILL would leave it running.
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 10 * time.Second
+	err := cmd.Run()
+	if limit.Err() != nil {
+		// It tries one old version after the other. Trying again would take as long
+		return nil, noFit(fmt.Errorf("pip took more than %v", pipTime))
+	}
+	if err != nil {
+		return nil, w.whyPipFailed(ctx, name, before, messages.String(), err)
+	}
+	return report.Bytes(), nil
+}
+
+var noMatch = regexp.MustCompile(`No matching distribution found for ([A-Za-z0-9][A-Za-z0-9._-]*)`)
+
+// whyPipFailed finds the reason in pip's messages: pip ends with 1 whatever happens. What
+// we do not know is tried again, and we see the message.
+func (w *Worker) whyPipFailed(ctx context.Context, name string, before time.Time, messages string, err error) error {
+	cause := fmt.Errorf("pip: %w: %+q", err, messages[max(0, len(messages)-500):])
+	has := func(text string) bool { return strings.Contains(messages, text) }
+	switch missing := noMatch.FindStringSubmatch(messages); {
+	case has("connection broken"):
+		return noPyPI(cause)
+	case missing != nil:
+		// pip says the same if PyPI had an error for this name, so look again
+		needed := normalise(missing[1])
+		var why *outcome
+		if err := w.lookUp(ctx, needed, before); errors.As(err, &why) && why.result == Later {
+			return err
+		}
+		if needed == name {
+			return noWheel(cause)
+		}
+		return noFit(cause)
+	case has("ResolutionImpossible"), has("resolution-too-deep"):
+		return noFit(cause)
+	case has("cannot declare direct URL dependencies"), // pip's own rule
+		has("Resource temporarily unavailable"), // it tried to start a program
+		has("No space left on device"):
+		return badFile(cause)
+	}
+	return noPyPI(cause)
+}
+
+// install is one package in pip's report:
+// https://pip.pypa.io/en/stable/reference/installation-report/
+type install struct {
+	Download struct {
+		URL     string
+		Archive struct{ Hashes map[string]string } `json:"archive_info"`
+	} `json:"download_info"`
+	Direct   bool `json:"is_direct"`
+	Yanked   bool `json:"is_yanked"`
+	Metadata struct {
+		Name     string
+		Version  string
+		Requires []string `json:"requires_dist"`
+	}
+}
+
+// wheel is a file that we want, and where it is.
+type wheel struct {
+	File
+	url string
+}
+
+var (
+	hashPattern    = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	versionPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.!+_-]{0,63}$`)
+	filePattern    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+!-]*\.whl$`)
+)
+
+// readReport checks everything in pip's report and returns the files, in the order in
+// which they have to appear in the lab: what a package needs comes before it.
+func (w *Worker) readReport(text []byte, name string) ([]wheel, error) {
+	var report struct {
+		Version string
+		Install []install
+	}
+	if err := json.Unmarshal(text, &report); err != nil {
+		return nil, badFile(fmt.Errorf("pip's report: %w", err))
+	}
+	if report.Version != "1" {
+		return nil, badFile(fmt.Errorf("pip's report has version %+q and not 1", report.Version))
+	}
+	wheels := map[string]wheel{}
+	for _, item := range report.Install {
+		found, err := w.checkInstall(item)
+		if err != nil {
+			return nil, badFile(err)
+		}
+		if _, twice := wheels[found.Package]; twice {
+			return nil, badFile(fmt.Errorf("pip's report has %s twice", found.Package))
+		}
+		wheels[found.Package] = found
+	}
+	if _, ok := wheels[name]; !ok {
+		return nil, badFile(fmt.Errorf("pip's report is not about %s", name))
+	}
+	var sorted []wheel
+	for _, each := range inOrder(name, report.Install) {
+		sorted = append(sorted, wheels[each])
+	}
+	return sorted, nil
+}
+
+func (w *Worker) checkInstall(item install) (wheel, error) {
+	found := wheel{url: item.Download.URL, File: File{
+		Package: normalise(item.Metadata.Name),
+		Version: item.Metadata.Version,
+		SHA256:  item.Download.Archive.Hashes["sha256"],
+	}}
+	wrong := func(what string) (wheel, error) {
+		return wheel{}, fmt.Errorf("%+q %+q from %+q: %s", item.Metadata.Name, item.Metadata.Version, found.url, what)
+	}
+	address, err := url.Parse(found.url)
+	if err != nil || !strings.HasPrefix(found.url, w.Sources.Files) {
+		return wrong("this is not PyPI's address for files")
+	}
+	found.Name = path.Base(address.Path)
+	owner, _, _ := strings.Cut(found.Name, "-") // a file name starts with the package's name
+	switch {
+	case !namePattern.MatchString(found.Package) || !versionPattern.MatchString(found.Version):
+		return wrong("the name or the version is not valid")
+	case !filePattern.MatchString(found.Name) || normalise(owner) != found.Package:
+		return wrong("the file has the wrong name")
+	case !hashPattern.MatchString(found.SHA256):
+		return wrong("there is no SHA-256")
+	case item.Yanked || item.Direct:
+		return wrong("it is withdrawn, or not from the index")
+	}
+	return found, nil
+}
+
+var (
+	requirement = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[([^\]]*)\])?`)
+	forExtra    = regexp.MustCompile(`extra\s*==\s*["']([^"']*)["']`)
+)
+
+// inOrder returns the names of all packages so that each comes after what it needs, and
+// the one that was asked for is last. Packages that need each other come in any order.
+//
+// The report has no such order, so we take it from each package's own list, such as
+// 'httpx[http2]>=0.28; extra == "web"': only with the extra "web", it needs httpx with the
+// extra "http2". It is no problem if we think that something is needed and it is not.
+func inOrder(last string, installs []install) []string {
+	extras := map[string]bool{} // such as "httpx http2", for every extra that somebody asks for
+	needs := map[string][]string{}
+	for _, item := range installs {
+		needs[normalise(item.Metadata.Name)] = item.Metadata.Requires
+		for _, line := range item.Metadata.Requires {
+			if part := requirement.FindStringSubmatch(line); part != nil {
+				for _, extra := range strings.Split(part[2], ",") {
+					extras[normalise(part[1])+" "+normalise(strings.TrimSpace(extra))] = true
+				}
+			}
+		}
+	}
+
+	var sorted []string
+	seen := map[string]bool{last: true}
+	var visit func(name string)
+	visit = func(name string) {
+		requires, installed := needs[name]
+		if seen[name] || !installed {
+			return
+		}
+		seen[name] = true
+		for _, line := range requires {
+			part, extra := requirement.FindStringSubmatch(line), forExtra.FindStringSubmatch(line)
+			if part != nil && (extra == nil || extras[name+" "+normalise(extra[1])]) {
+				visit(normalise(part[1]))
+			}
+		}
+		sorted = append(sorted, name)
+	}
+	for _, item := range installs {
+		visit(normalise(item.Metadata.Name))
+	}
+	return append(sorted, last)
+}
