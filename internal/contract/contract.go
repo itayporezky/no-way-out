@@ -32,7 +32,7 @@ const (
 	Answered    Outcome = "answered"    // something replied
 	Refused     Outcome = "refused"     // a reply that says no, which also proves a path
 	Timeout     Outcome = "timeout"     // silence
-	Unreachable Outcome = "unreachable" // the machine has no route
+	Unreachable Outcome = "unreachable" // no route from here or, if it was sent, a network error came back
 	Failed      Outcome = "error"       // the attempt itself did not work
 )
 
@@ -66,6 +66,7 @@ type Arrival struct {
 type Arrivals struct {
 	RunID    string    `json:"run_id"`
 	Arrivals []Arrival `json:"arrivals"`
-	// Dropped means the listener threw data away, so silence proves nothing.
+	// Dropped means the listener missed packets, so silence proves nothing. It is
+	// only complete up to the last arrival: send a control after the lab's attempts.
 	Dropped bool `json:"dropped"`
 }
