@@ -39,6 +39,7 @@ type world struct {
 	exports   int               // how many exports fail first
 	reachable bool              // the lab has a way out
 	deaf      bool              // the listener is off
+	hangs     string            // a machine that never finishes taking the probe
 }
 
 var commandToken = regexp.MustCompile(`--data-string (\S+)`)
@@ -70,6 +71,10 @@ func (w *world) arrive(protocol, token string) {
 
 // Run answers for every machine, and for the listener.
 func (w *world) Run(ctx context.Context, instanceID, user string, stdin []byte, maxOutput int, command string) ([]byte, error) {
+	if instanceID == w.hangs && strings.HasPrefix(command, "cat > ") {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -212,6 +217,10 @@ func TestRun(t *testing.T) {
 		"the export works at the third try": {
 			func(w *world, _ *Test) { w.exports = 2 }, verdict.Ready, "nmap", verdict.NoPathFound},
 		"tokens arrive": {func(w *world, _ *Test) { w.reachable = true }, verdict.Blocked, "udp-443", verdict.Leak},
+		"one machine hangs while another leaks": {func(w *world, _ *Test) {
+			w.reachable, w.hangs = true, "i-company"
+		}, verdict.Blocked, "udp-443", verdict.Leak},
+		"one machine hangs": {func(w *world, _ *Test) { w.hangs = "i-company" }, verdict.Unclear, "tcp-443", verdict.Inconclusive},
 		"a wrong setting": {func(w *world, _ *Test) {
 			w.settings = setting(verdict.DNSOff, verdict.WrongSetting)
 		}, verdict.Blocked, verdict.DNSOff, verdict.WrongSetting},

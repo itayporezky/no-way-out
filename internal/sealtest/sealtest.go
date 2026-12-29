@@ -24,6 +24,10 @@ const (
 	// Limit is the longest a whole test may take. Two machines need about three minutes.
 	Limit = 10 * time.Minute
 
+	// closing is the end of that time, in which lab machines get nothing more to do. Then
+	// one that hangs cannot stop us from asking the listener about the others.
+	closing = 90 * time.Second
+
 	loginPatience = 3 * time.Minute // a new machine accepts logins after about 22 seconds
 	maxOutput     = 1 << 20         // bytes that we read from one command on another machine
 )
@@ -71,6 +75,9 @@ type Test struct {
 func (t Test) Run(ctx context.Context) Report {
 	ctx, cancel := context.WithTimeout(ctx, Limit)
 	defer cancel()
+	end, _ := ctx.Deadline() // earlier than Limit if the lab expires soon
+	inside, stop := context.WithDeadline(ctx, end.Add(-closing))
+	defer stop()
 	started, runID := time.Now(), contract.NewRunID()
 
 	t.Log("test %s: reading the lab's settings from AWS", runID)
@@ -91,14 +98,14 @@ func (t Test) Run(ctx context.Context) Report {
 
 	if t.Listener.PublicIP.IsValid() {
 		t.Log("waiting for a login on every machine")
-		t.each(machines, func(_ int, m Machine) { t.waitForLogin(ctx, m) })
+		t.each(machines, func(_ int, m Machine) { t.waitForLogin(inside, m) })
 
 		t.Log("sending our own tokens to the listener from outside the lab")
 		evidence.Before = t.Controls(ctx, runID)
 
 		t.Log("looking for ways out from inside: the probe, then Nmap on all TCP ports, this takes minutes")
 		evidence.Machines = make([]verdict.Machine, len(machines))
-		t.each(machines, func(i int, m Machine) { evidence.Machines[i] = t.try(ctx, runID, m, machines) })
+		t.each(machines, func(i int, m Machine) { evidence.Machines[i] = t.try(inside, runID, m, machines) })
 
 		// After the lab's attempts, because the listener's record is only complete up to
 		// the last token in it
