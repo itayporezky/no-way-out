@@ -29,7 +29,7 @@ timeout 300 snap wait system seed.loaded
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get -q -o Acquire::Retries=5 update
-apt-get -q -y -o Acquire::Retries=5 install --no-install-recommends bind9-dnsutils curl python3
+apt-get -q -y -o Acquire::Retries=5 install --no-install-recommends bind9-dnsutils curl nmap python3
 
 # These wait for the internet or the metadata service, which a lab does not have:
 #   ec2-instance-connect  asks metadata for SSH keys at every login
@@ -197,7 +197,7 @@ done
 
 visudo -c -q
 runuser -u range -- sudo -n true
-for tool in dig curl python3 growpart; do
+for tool in dig curl nmap python3 growpart; do
     command -v "$tool" || fail "$tool is missing"
 done
 for unit in ssh.service systemd-networkd.service range-hostkeys.service range-boot.service range-poweroff.timer; do

@@ -18,7 +18,7 @@ rm -r ~/.aws/cli/cache
 aws sts get-caller-identity --profile range-operator-mfa
 ```
 
-The lab uses the newest image with the tags `project=no-way-out`,
+Every machine uses the newest image with the tags `project=no-way-out`,
 `layer=image` and `image=base`. The two newest are kept.
 
 ## How the build works
@@ -51,6 +51,17 @@ and the operator role may not create key pairs.
 - **Certificates only.** Passwords, plain keys and `authorized_keys` files are ignored.
 - **Safety net.** The machine powers off 130 minutes after boot. Labs start their
   machines with shutdown behaviour `terminate`, so AWS then deletes it.
+
+## What is added
+
+- `dig`, `curl` and `python3`, for tests and small programs.
+- `nmap`, for the scan from inside a lab that looks for an open port. Ubuntu's package
+  brings at most 11 others, libraries and its own data files: 7 MB to download and
+  30 MB on the disk. It is in the image because a lab machine cannot install anything.
+
+There is one image for every machine. The fake company needs no other one yet:
+`python3 -m http.server` is enough to show that an allowed connection works. The listener
+starts from it too, and [its own setup](listener.md) changes the rest.
 
 ## If login fails
 
