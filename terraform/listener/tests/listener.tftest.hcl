@@ -210,8 +210,9 @@ run "operator" {
   }
 }
 
-# The other layers, read as text. The planted leaks of a later phase will open the lab on
-# purpose. Then change this test on purpose too.
+# The other layers, read as text. Only the planted leaks in lab/leaks.tf may open the lab.
+# The tests of terraform/lab make sure that a normal lab gets nothing from that file, and
+# that a leak leads to the listener's one address.
 run "nothing_else_touches_the_internet" {
   # What can carry traffic out of a network, or into another one
   assert {
@@ -220,8 +221,13 @@ run "nothing_else_touches_the_internet" {
         for kind in flatten(regexall("(?m)^resource \"aws_(\\w+)\"", file("${path.module}/../${file}"))) : "${file}: ${kind}"
         if can(regex("gateway|^eip|route|peering|transit|vpn|vpc_endpoint|network_interface|^lb|^alb|^elb", kind))
       ]
-    ]) == []
-    error_message = "Only the listener's layer may have a gateway, a route, a public address or a link between networks."
+      ]) == [
+      "lab/leaks.tf: internet_gateway",
+      "lab/leaks.tf: route_table",
+      "lab/leaks.tf: route",
+      "lab/leaks.tf: route_table_association",
+    ]
+    error_message = "Only the listener's layer and the planted leaks may have a gateway, a route, a public address or a link between networks."
   }
 
   assert {
@@ -232,13 +238,13 @@ run "nothing_else_touches_the_internet" {
     error_message = "Only the listener's layer may have a rule for the whole internet."
   }
 
-  # And the lab does not know the listener's network, so no rule or route can name it
+  # And a normal lab does not know the listener, so no rule or route can name it
   assert {
     condition = alltrue([
-      for file in fileset("${path.module}/../lab", "*.tf") :
+      for file in setsubtract(fileset("${path.module}/../lab", "*.tf"), ["leaks.tf"]) :
       !can(regex("(?i)listener|10\\.30\\.|terraform_remote_state|aws_ssm_parameter", file("${path.module}/../lab/${file}")))
     ])
-    error_message = "The lab must have nothing that points at the listener."
+    error_message = "Outside leaks.tf, the lab must have nothing that points at the listener."
   }
 
   assert {
