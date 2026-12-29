@@ -41,8 +41,8 @@ two labs can never have the same ones.
 | Networks in this account | 15 | 1 | 9 | 3, after the hub and the 2 that exist |
 
 Connections are the tightest one: a tenth lab would leave none. 17 labs also fit in two
-rounds with 9 slots, and need three with 8. The listener may be able to follow
-fewer scans than that. Then the number of labs that run at once goes down, not the number of slots.
+rounds with 9 slots, and need three with 8. The listener may
+be able to follow fewer scans than that. Then fewer labs run at once, but the slots stay 9.
 
 A machine uses one connection at a time. One `range` process never has more than 18 open:
 number 19 waits. Labs with more than two machines are therefore slower, not refused.
@@ -122,8 +122,8 @@ func (l *Login) Run(ctx context.Context, address, user string, stdin []byte, max
 
 `address` is a private IPv4 address. Waiting for a free tunnel counts against `ctx`. The
 listener keeps its own endpoint, and its address book already has `endpoint_id` and
-`private_ip`. `scripts/lab-ssh.sh INSTANCE_ID [COMMAND...]` stays as it is for people. It looks up the
-address, and uses the hub's endpoint unless `LAB_SSH_ENDPOINT` names another.
+`private_ip`. For people, `scripts/lab-ssh.sh INSTANCE_ID [COMMAND...]` stays as it is. It
+looks up the address, and uses the hub's endpoint unless `LAB_SSH_ENDPOINT` names another.
 
 ### What the settings check demands
 
@@ -269,3 +269,27 @@ A throwaway script, as `range-admin`, with one hub and two labs:
 
 **Not tried yet:** all of this with the rights of `range-operator` and the janitor, nine labs
 at once, and nine timers at the same moment.
+
+## Who changes what
+
+*Only for the time of the work on three branches. Delete this section after the merge.*
+
+| Part, branch | Files |
+|---|---|
+| net, `par-net` | `terraform/hub`, `terraform/lab`, `terraform/bootstrap`, `internal/hub`, `internal/awscheck`, `internal/guest`, `scripts/lab-ssh.sh`, `scripts/listener.sh`, `experiments/01-sealed-machine.sh`, `test/docker/guest.sh`, `test/docker/listener.sh`, `test/docker/fake-aws.sh`, `docs/hub.md`, `docs/bootstrap.md`. In `internal/verdict` only the name `HubAsExpected` in the list of required settings, and its tests. In `terraform/listener/tests` only the block `nothing_else_touches_the_internet` |
+| life, `par-life` | `internal/lock`, `internal/sweep`, `internal/lifecycle`, `internal/audit`, `internal/fakeaws`, `cmd/janitor`, `terraform/control` with `janitor_policy.tf` (a Go test compares it with `internal/sweep`), `cmd/range/steps.go`, `cmd/range/nuke.go`, `experiments/02-kill.*`, `docs/deletion.md`. In `cmd/range/commands.go` everything except `build`, `order` and `spare` |
+| run, `par-run` | `internal/sealtest`, `internal/verdict` (only additions), `internal/results`, `internal/analyzer`, `internal/listener`, `cmd/listener`, the rest of `terraform/listener`, `cmd/range/main.go`, `cmd/range/tester.go`, `cmd/range/leaks.go`, `cmd/range/results.go`, `.github`, `scripts/redact.sh`, `experiments/04-leaks.sh`, `experiments/05-parallel.sh`, `test/docker/run.sh`, and `docs/` for the seal test, leaks, analyzer, listener, results and GitHub. `build`, `order` and `spare` move from `commands.go` to the new `cmd/range/build.go` |
+| whoever merges | `README.md`, `justfile`, this page |
+
+Each branch must build and pass its tests alone. Who changes the form of a function also fixes
+the calls to it, with as few lines as possible. Merge in the order net, life, run. Then connect:
+
+1. `newTester`: read the hub's address book, one `guest.Endpoint` for the hub and one for the
+   listener, and two new logins for each lab.
+2. `awscheck.Check` gets the book and `lock.Addresses(tofu.Slot)`.
+3. `sealtest` passes `PrivateIP` to `Shell.Run`, for the listener too.
+4. `lock.FullError` is one failed lab in the table, and not the end of the run.
+5. The live labs of a run give `sealtest` the other machine to try.
+6. One test compares `lock.Slots` and `lock.Addresses` with `terraform/lab`.
+
+Until then, `sealtest`'s own tests already have a setting called `hub-as-expected`.
