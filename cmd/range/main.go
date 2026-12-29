@@ -30,6 +30,8 @@ const usage = `usage:
                                        purpose, which the test must find: dns-on, metadata-on,
                                        internet-route or port-8443. -parallel is the most labs
                                        at once
+  range imports LAB_ID                 bring the Python packages that a lab asks for into it,
+                                       after our checks. Runs until Ctrl-C or the lab's end
   range check-listener                 see if the listener outside hears this computer
   range delete [LAB_ID]                delete a lab now. LAB_ID is needed if there are several
   range status                         all labs, their time left, and what exists
@@ -39,9 +41,9 @@ const usage = `usage:
                                        test-TIME.json files, and write docs/results.md.
                                        -check: is that file up to date?
 
-create, test, check-listener, delete and nuke yes need AWS_PROFILE=range-operator. audit
-needs range-read, and range-admin to save the baseline. status and a plain nuke work with
-all three. results needs no login.
+create, test, imports, check-listener, delete and nuke yes need AWS_PROFILE=range-operator.
+audit needs range-read, and range-admin to save the baseline. status and a plain nuke work
+with all three. results needs no login.
 `
 
 // inputError is a mistake in what the user typed or in the lab file: exit code 2.
@@ -115,6 +117,23 @@ func run(ctx context.Context, args []string) error {
 		ctx, stop := catchCtrlC(ctx)
 		defer stop()
 		return build(ctx, order{file: words[0], expiresIn: *expiresIn, labs: labs, parallel: *parallel})
+
+	case "imports":
+		words, err := parse(flags, args, 1)
+		if err != nil {
+			return err
+		}
+		if len(words) == 0 {
+			return badInput("imports needs a lab ID")
+		}
+		// It becomes the name of a folder
+		if !labIDPattern.MatchString(words[0]) {
+			return badInput("%q is not a lab ID", words[0])
+		}
+		// It deletes its SSH login at the end, also after Ctrl-C
+		ctx, stop := catchCtrlC(ctx)
+		defer stop()
+		return importPackages(ctx, words[0])
 
 	case "check-listener":
 		if _, err := parse(flags, args, 0); err != nil {

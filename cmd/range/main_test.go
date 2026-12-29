@@ -22,6 +22,7 @@ func TestBadInput(t *testing.T) {
 		"test a.yaml -leak none:x", "test a.yaml -leak none:2,", "test a.yaml -leak none,dns-on,none", "test a.yaml -leak dns-on:-1",
 		"test a.yaml -parallel 0", "test a.yaml -parallel 10", "create a.yaml -parallel 2",
 		"test a.yaml -expires-in -5m", "check-listener now", "delete ../x", "delete UPPER", "delete a b",
+		"imports", "imports ../x", "imports a-1 b-2",
 		"status now", "audit -save", "audit everything", "nuke no", "nuke yes please",
 		"results -check report.json", "results -all",
 	} {

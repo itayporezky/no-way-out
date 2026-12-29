@@ -167,6 +167,9 @@ func (t *tester) open(ctx context.Context, p planned, lab lifecycle.Lab, log log
 	if err := tofu.WriteSettings(tfvars); err != nil {
 		return nil, err
 	}
+	if err := saveLab(tofu.Dir, t.lab); err != nil {
+		return nil, err
+	}
 	// Two logins, because a certificate for lab machines must not open the listener
 	login, err := guest.NewLogin(ctx, "range", t.toLabs, t.keys)
 	if err != nil {
