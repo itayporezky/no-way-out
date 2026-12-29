@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"regexp"
@@ -18,9 +19,9 @@ var errTooMuch = errors.New("it printed more than allowed")
 type job struct {
 	args      []string // the program first
 	env       []string
-	stdin     []byte
-	file3     *os.File // an extra open file, which the program sees as number 3
-	maxOutput int      // in bytes
+	stdin     io.Reader // nil for none
+	file3     *os.File  // an extra open file, which the program sees as number 3
+	maxOutput int       // in bytes
 }
 
 // run stops the command as soon as it prints too much, so output without end cannot
@@ -32,7 +33,7 @@ func run(ctx context.Context, j job) ([]byte, error) {
 	output := &limited{left: j.maxOutput, full: func() { stop(errTooMuch) }}
 	messages := &tail{}
 	cmd := exec.CommandContext(ctx, j.args[0], j.args[1:]...)
-	cmd.Env, cmd.Stdin, cmd.Stdout, cmd.Stderr = j.env, bytes.NewReader(j.stdin), output, messages
+	cmd.Env, cmd.Stdin, cmd.Stdout, cmd.Stderr = j.env, j.stdin, output, messages
 	if j.file3 != nil {
 		cmd.ExtraFiles = []*os.File{j.file3}
 	}

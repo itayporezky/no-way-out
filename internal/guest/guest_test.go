@@ -3,6 +3,7 @@ package guest
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -153,6 +155,31 @@ func TestRun(t *testing.T) {
 		t.Errorf("got %q, %v", out, err)
 	}
 }
+
+// A copy that broke off on our side must not look like one that arrived.
+func TestSend(t *testing.T) {
+	l := testLogin(t, "range", makeCA(t))
+	install(t, "ssh", `cat`)
+	parts := io.MultiReader(strings.NewReader("header\n"), strings.NewReader("file"))
+	if out, err := l.Send(t.Context(), machine, "range", parts, 100, "x"); err != nil || string(out) != "header\nfile" {
+		t.Errorf("got %q, %v", out, err)
+	}
+	broken := io.MultiReader(strings.NewReader("header\n"), iotest.ErrReader(errors.New("the disk is gone")))
+	if out, err := l.Send(t.Context(), machine, "range", broken, 100, "x"); err == nil || out != nil {
+		t.Errorf("got %q, %v", out, err)
+	}
+	// A machine that says no before it has read everything
+	install(t, "ssh", `echo "wrong name" >&2; exit 1`)
+	endless := io.LimitReader(zeros{}, 1<<40)
+	if _, err := l.Send(t.Context(), machine, "range", endless, 100, "x"); err == nil || !strings.Contains(err.Error(), "wrong name") {
+		t.Errorf("got %v", err)
+	}
+}
+
+// zeros has no end.
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) { clear(p); return len(p), nil }
 
 // The scripts stand for ssh, which passes on whatever the machine does.
 func TestHostileMachine(t *testing.T) {

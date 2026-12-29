@@ -19,9 +19,11 @@
 package guest
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -41,7 +43,8 @@ const (
 )
 
 // MostTunnels is how many connections this process opens through the hub at once: one for
-// each machine of nine labs. AWS allows 20 for each endpoint, so two are left for a human:
+// each machine of nine labs with two machines, or of six labs with three. AWS allows 20 for
+// each endpoint, so two are left for a human or for 'range imports':
 // https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/eice-quotas.html
 const MostTunnels = 18
 
@@ -133,6 +136,13 @@ var (
 // printed. It fails, without any output, if the command failed, printed more than maxOutput
 // bytes, or took too long. The time also counts while it waits for a free tunnel.
 func (l *Login) Run(ctx context.Context, address, user string, stdin []byte, maxOutput int, command string) ([]byte, error) {
+	return l.Send(ctx, address, user, bytes.NewReader(stdin), maxOutput, command)
+}
+
+// Send is Run for much input: it reads stdin piece by piece while the command runs, so
+// hundreds of megabytes are never in memory. If stdin fails, the command sees its input
+// end too early, and Send fails.
+func (l *Login) Send(ctx context.Context, address, user string, stdin io.Reader, maxOutput int, command string) ([]byte, error) {
 	if ip, err := netip.ParseAddr(address); err != nil || !ip.Is4() || !ip.IsPrivate() || !userPattern.MatchString(user) {
 		return nil, fmt.Errorf("%q and %q are not a private IPv4 address and a user", address, user)
 	}
