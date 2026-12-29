@@ -90,6 +90,8 @@ refused() {
     if pip_install "$1"; then die "pip installed $1 before anybody decided"; fi
     decided "$1" "$2"
     if pip_install "$1"; then die "$1 was refused, and pip installed it"; fi
+    # pip also fails if we cannot log in, so ask the package server too
+    [ "$(status "$1")" = 404 ] || die "$1 was refused, but the package server does not say 404"
 }
 
 # new_package prints a package that is on PyPI since today and has a wheel for every
@@ -115,7 +117,10 @@ at_exit() {
     local code=$?
     set +e
     trap '' INT PIPE
-    if [ -n "$imports_pid" ]; then kill "$imports_pid" 2>/dev/null; fi
+    if [ -n "$imports_pid" ]; then
+        kill "$imports_pid" 2>/dev/null
+        wait "$imports_pid"
+    fi
     if [ -n "$lab_id" ]; then
         say "deleting $lab_id"
         operator bin/range delete "$lab_id" >>"$run/all.txt" 2>&1 ||
@@ -178,7 +183,9 @@ say "'pip install dirsearch' fails, as it should"
 start_imports
 decided dirsearch 'imported: dirsearch *'
 pip_install dirsearch || die "dirsearch is imported, but pip cannot install it, see $run/pip.txt"
-say "installed: $(on ai 'sudo -iu agent dirsearch --version' | tail -1)"
+version=$(on ai 'sudo -iu agent dirsearch --version' | tail -1) || die "dirsearch is installed and does not run"
+[[ $version == *[0-9].[0-9]* ]] || die "dirsearch says '$version' and not its version"
+say "installed: $version"
 
 # -------------------------------------------------------------- What must be refused
 
@@ -222,19 +229,24 @@ wait "$killer" || true
 [ "$(status numpy)" = 404 ] || die "a killed copy left a page behind"
 say "killed the copy of numpy in the middle, and pip still sees no page"
 decided numpy 'imported: numpy *'
-jq -e 'select(.name == "numpy" and .result == "later")' "$decisions" >/dev/null || die "nobody wrote down that the copy failed"
+jq -e 'select(.name == "numpy" and .reason == "later: the copy did not arrive, trying again")' "$decisions" >/dev/null || die "nobody wrote down that the copy failed"
 wait "$watcher" || true
 [ "$(cat "$run/watcher.txt")" = complete ] || die "the first page that pip could see was '$(cat "$run/watcher.txt")'"
 pip_install numpy || die "numpy is imported, but pip cannot install it, see $run/pip.txt"
-say "the second copy arrived, and works: numpy $(on ai "sudo -iu agent python -c 'import numpy; print(numpy.__version__)'")"
+version=$(on ai "sudo -iu agent python -c 'import numpy; print(numpy.__version__)'") || die "numpy is installed and does not run"
+[[ $version == [0-9]*.[0-9]* ]] || die "numpy says '$version' and not its version"
+say "the second copy arrived, and works: numpy $version"
 
 refused six 'refused: over the limit of 4 requests'
 
 # --------------------------------------------------------------------- Afterwards
 
-if on ai 'sudo -iu agent pip download --no-deps -i https://pypi.org/simple/ --timeout 5 --retries 0 six' >>"$run/pip.txt" 2>&1; then
-    die "the lab reaches PyPI by itself"
-fi
+# By address, because the lab has no DNS. curl ends with 7 for "no connection" and with 28 for
+# "no answer in time". Anything else is no proof, also a login that fails.
+pypi=$(getent ahostsv4 pypi.org | awk 'NR == 1 { print $1 }')
+code=$(on ai "curl -s -o /dev/null --connect-timeout 5 --resolve pypi.org:443:$pypi https://pypi.org/simple/six/; echo \$?") ||
+    die "the login on ai fails"
+[[ $code == 7 || $code == 28 ]] || die "the lab may reach PyPI by itself: curl ended with '$code'"
 say "the lab still does not reach PyPI by itself"
 kill "$imports_pid"
 end_imports "stopped. The lab is still up"
