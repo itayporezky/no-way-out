@@ -115,17 +115,22 @@ The same name again costs nothing. pip always asks for normalised names, so noth
 
 In this order. The first one that fails decides.
 
-1. **Is the limit of requests used up?** Every different name counts, whatever the answer is.
+1. **Is a limit used up?** Every different name counts as a request, whatever the answer is. Once
+   the limit of requests, packages or MB is reached, everything after it is refused, also a package
+   that needs no new file.
 2. **Is it the name of a package on PyPI?** We look it up in our own copy of the list of names. So
-   a made-up name never leaves our computer. The copy is replaced after a day.
+   a made-up name never leaves our computer. The copy is replaced after a day. PyPI's own list is
+   some minutes late, so a brand-new package can count as unknown.
 3. **What does it need?** pip works that out in a container, with the same Python version as the lab.
-   `--dry-run` and `--only-binary :all:` mean that no code of a package runs: pip only reads
-   descriptions. `--uploaded-prior-to` leaves out every file that is too new.
+   With `--dry-run` and `--only-binary :all:` it only reads descriptions, and the container makes
+   sure that no code of a package runs (see below). `--uploaded-prior-to` leaves out every file
+   that is too new.
 4. **Every file:** from `files.pythonhosted.org`, with a SHA-256, not withdrawn, and within the
    limits of number and size.
 5. **OSV**, a public list of problems in packages: an ID that starts with `MAL-` for one
    of these exact versions means malware, and refuses all of it. No answer means "not now", never
-   "yes".
+   "yes". Only `MAL-` counts: a few bad releases are listed only under other kinds of ID, and this
+   check lets them through.
 6. **Download**, with a size limit, and compare the SHA-256.
 
 ```
@@ -203,6 +208,9 @@ between their two pages, the first one is there without the second, until the ne
 
 - Imported and refused are final for this lab. `later` is tried again every 30 seconds, and gets a
   new line only when the result or the reason changes.
+- When only the copy failed, only the copy is tried again, without asking PyPI. Otherwise somebody
+  who took over the package server could let copies fail, and each retry would be a signal outside.
+- `seconds` counts from the moment when the worker saw the request, with all waiting.
 - This file is also the worker's memory. After a restart it reads the lab's log from the start, skips
   names with a final line, and counts the limits from these lines.
 - An import that was stopped in the middle has no line. It is done again.
@@ -247,7 +255,7 @@ of the 20, at most two of these commands can run.
 
 - **A very small signal can get out.** By choosing which real packages to ask for, an AI can tell
   somebody something, for example through PyPI's public download numbers. One name out of about
-  700,000 is 19 bits, so 30 requests are at most about 75 bytes, and the time of each request adds
+  980,000 is 20 bits, so 30 requests are at most about 75 bytes, and the time of each request adds
   a little. `max_requests` keeps it small.
 - **Malware that nobody has found yet.** 14 days and OSV make it less likely. Such a package runs
   inside the lab, where our test found no path out.
@@ -275,6 +283,8 @@ tunnel are fake.
 
 - pip fails, the worker brings the package and what it needs, and then the package installs and
   runs.
+- A hostile package names the address of source code. In the real container with pip, that code
+  does not run. Without the limit of two processes it does, so the test would notice.
 - A made-up name, a package that is too new, one that OSV lists as malware, and a request over the
   limit are refused. Requests that pip would never send are dropped, and cost nothing.
 - `kill -9` while the bytes are on the way, and a copy that stops on our side: pip sees nothing of
