@@ -57,15 +57,13 @@ The summary has one line per check. `runs/LAB_ID/` keeps it, together with
   allowed or turned off". The exact answer is in the line.
 - **AWS time address** is only recorded. AWS documents no way to turn it off, so it is an
   accepted exception.
-- **Seconds from launch to login**: ignore the first number. That machine starts
-  together with the endpoint and has to wait for it.
 - **OpenTofu deletes the lab** fails if the normal way of deleting did not work, even
   if the script then deleted everything by tag. Later labs depend on it.
 - **Copy speed** has no pass mark. AWS says it slows down large transfers through
   the endpoint.
 
 What it does not test: other ways out over the private network, IPv6 metadata, or
-anything but one public address. That is the job of the seal test in phase 3.
+anything but one public address. That is the job of [the seal test](seal-test.md).
 
 AWS documentation:
 [endpoint limits](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/connect-with-ec2-instance-connect-endpoint.html),
@@ -74,7 +72,9 @@ AWS documentation:
 
 ## Result
 
-**Yes.** Run on 29 December 2026 in us-east-1: all 45 checks passed, in 14 minutes.
+**Yes.** Run on 29 December 2026 in us-east-1: all 45 checks passed, in 14 minutes. At that time the
+lab had a tunnel endpoint of its own. Today all labs share the one in [the hub](hub.md), and this
+script has not run since then.
 
 | Question | What happened |
 |---|---|
@@ -92,9 +92,9 @@ An earlier run the same day failed. AWS puts its own tag on the endpoint's netwo
 interface, and `range-operator` was not allowed to add it. The script deleted the
 half-built lab by itself. `terraform/bootstrap` now has one narrow rule for that tag.
 
-What this changes for later phases:
+What we learned:
 
-- The metadata service still answers when it is off, with 403. The probe must treat
-  403 as closed, and any data as a leak.
-- Package imports are limited by the tunnel: at 0.9 MB/s, 100 MB takes about two
-  minutes.
+- The metadata service still answers when it is off, with 403. So the probe treats 403 as
+  closed, and any other answer as a leak.
+- The tunnel is slow: at 0.9 MB/s, 100 MB takes about two minutes. That matters for package
+  imports, which are not built yet.

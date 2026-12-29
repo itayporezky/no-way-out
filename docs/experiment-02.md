@@ -17,9 +17,8 @@ just build
 AWS_PROFILE=range-admin bin/range audit -save-baseline
 ```
 
-Since phase 3, `range create` also tests the lab that it built and deletes one that fails.
-So `destroy` and `old-timer` now need the listener too: `just listener-on`. Their times
-below include the test. The results further down are from before that change.
+`range create` also tests the lab that it built and deletes one that fails. So `destroy` and
+`old-timer` need the listener too: `just listener-on`.
 
 Then run the cases one after another: each wants an account without labs, so that "clean"
 means something. Get a new MFA session when the script asks for one.
@@ -36,7 +35,7 @@ experiments/02-kill.sh before-lock
 | `create-both` | `range` and OpenTofu, while the machine is being created | 17 |
 | `destroy` | `range` and OpenTofu, while `range delete` destroys the lab | 20 |
 | `old-timer` | nothing: lab A is deleted early, and its timer fires while lab B runs | 35 |
-| `many` | `range` and nine OpenTofus, while one `range test` builds nine labs. **Not run yet** | 25 |
+| `many` | `range` and nine OpenTofus, while one `range test` builds nine labs | 20 |
 
 The minutes are estimates. The script finds the right moment in the normal output of
 `range` and OpenTofu, so the product has no code that exists only for this test.
@@ -45,7 +44,7 @@ After the kill it checks that it hit the moment. If not, it stops and says so.
 From then on it only watches, as `range-read`, which cannot change anything. If you
 stop the script, it says what is left and how to delete it, but deletes nothing.
 
-**What `many` adds.** Nine timers go off within seconds of each other, and share the hub's
+**What `many` adds.** Nine timers go off within seconds of each other, and the labs share the hub's
 route table. All nine labs must go away and all slots must be free. While the dead labs
 still hold every slot, the script also starts a tenth lab. It must be refused without
 making anything.
@@ -140,11 +139,27 @@ audit covers EC2 in us-east-1 only, not other services or regions.
 
 ## Result
 
-This is from before labs had slots: there was one lock, one lab at a time, and a tunnel
-endpoint in every lab. The cases have to run again with the hub.
+**Yes.** All six cases passed on the first try, on 29 December 2026 in us-east-1, and both alert
+emails arrived.
 
-**Yes.** Run on 29 December 2026 in us-east-1: the first five cases passed on the first try,
-and both alert emails arrived.
+### Nine labs at once
+
+`many`, with the hub and slots as they are today:
+
+| When | What was there |
+|---|---|
+| 28 seconds after `kill -9` | 63 things of nine half-built labs, all nine slots taken |
+| 2 minutes 20 seconds after it | a tenth lab was refused: nothing built, its timer stopped |
+| 43 seconds after the last lab expired | 40 things left |
+| 86 seconds after | nothing left |
+| 128 seconds after | all slots free, all nine timers `SUCCEEDED` |
+
+The script looks about every 40 seconds, so the real times are a little shorter.
+
+### One lab at a time
+
+The other five cases ran before labs had slots and the hub: there was one lock, one lab at a time,
+and a tunnel endpoint in every lab. **They have not run again with the hub.**
 
 | Case | What happened | Clean after expiry |
 |---|---|---|

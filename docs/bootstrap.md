@@ -202,8 +202,8 @@ What the role needs for [AWS's network analyzer](analyzer.md) is in a second pol
 `analyzer_policy.tf`. It cannot make or open a tunnel endpoint with the rights of this layer:
 [the hub](hub.md) and [the listener](listener.md) each have one, and give the right to use it.
 
-The timer, its Lambda and their permissions are not here. They arrive with the
-phase that builds them.
+The timer, its Lambda and their permissions are in `terraform/control`
+([how labs get deleted](deletion.md)).
 
 ## Check that the limits hold
 
@@ -273,7 +273,7 @@ open_port "$group"      # DryRunOperation
 open_port "$untagged"   # UnauthorizedOperation
 ```
 
-These two need a running lab machine, so run them in phase 1:
+These two need a running lab machine, so run them while a lab exists:
 
 ```bash
 machine=$(aws ec2 describe-instances --query 'Reservations[0].Instances[0].InstanceId' --output text \

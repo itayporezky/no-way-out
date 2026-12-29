@@ -1,9 +1,8 @@
 # The hub
 
 One small network that stays for ever. It holds one tunnel endpoint, and every lab is linked
-to it. So a new lab does not have to wait about five minutes for an endpoint of its own, and
-many labs can exist at once. [Many labs at the same time](parallel.md) has the whole design,
-and says which parts of it were tried on AWS.
+to it. So a new lab does not have to wait more than five minutes for an endpoint of its own, and
+many labs can exist at once. [Many labs at the same time](parallel.md) has the whole design.
 
 ```
 our login -> tunnel endpoint in the hub -> link ("VPC peering") -> port 22 of a lab machine
@@ -87,15 +86,15 @@ tofu plan -out=hub.tfplan && tofu apply hub.tfplan
 rm hub.tfplan
 ```
 
-It takes about five minutes, because of the endpoint. Another `tofu plan` must then say "No
+It takes about six minutes. The endpoint alone took 5 minutes 23 seconds. Another `tofu plan` must then say "No
 changes", also while labs exist: OpenTofu leaves the routes of the labs alone.
 
 ## Check that the limits hold
 
 As in [bootstrap](bootstrap.md#check-that-the-limits-hold): `DryRunOperation` means "allowed,
 but not done", and `UnauthorizedOperation` means refused. The first link must be allowed.
-Otherwise the refusals after it prove nothing. **Nobody has run this on AWS yet.** Run it from
-the top of the repository, and before the first lab.
+Otherwise the refusals after it prove nothing. On 29 December 2026 all six answers were as the
+comments say. Run it from the top of the repository.
 
 ```bash
 export AWS_PROFILE=range-operator
@@ -126,22 +125,16 @@ link "$one" "$listener" "$lab"    # UnauthorizedOperation: to the listener
 link "$listener" "$hub" "$lab"    # UnauthorizedOperation: the listener is no lab
 ```
 
-The last question is a new one. A lab's firewall rule names the hub's security group, and
-AWS's documentation does not say if that needs a permission for the hub's group too. This rule
-is not created either:
+A lab's firewall rule names the hub's security group. AWS's documentation does not say if that
+needs a permission for the hub's group too. It does not:
 
 ```bash
 group=$(aws ec2 create-security-group --vpc-id "$one" --group-name limits --description limits \
   --tag-specifications "ResourceType=security-group,$lab" --query GroupId --output text)
 aws ec2 authorize-security-group-ingress --dry-run --group-id "$group" \
   --ip-permissions "IpProtocol=tcp,FromPort=22,ToPort=22,UserIdGroupPairs=[{GroupId=$(jq -r .security_group_id <<<"$book")}]" \
-  --tag-specifications "ResourceType=security-group-rule,$lab" 2>&1 | result
+  --tag-specifications "ResourceType=security-group-rule,$lab" 2>&1 | result   # DryRunOperation
 ```
-
-`UnauthorizedOperation` would mean yes. Then do not give the operator that permission, because
-it would also open the hub's own firewall. Let the lab's rule name the hub's address range
-instead, in `terraform/lab/hub.tf` and in `internal/awscheck`. That is as strict, because
-nothing but the endpoint is in the range.
 
 Clean up:
 

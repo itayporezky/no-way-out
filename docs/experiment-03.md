@@ -18,21 +18,20 @@ experiments/03-seal.sh controls
 
 Each case can be started alone:
 
-| Case | What it does | Must end as | Minutes | Login needed |
-|---|---|---|---|---|
-| `controls` | sends tokens from this computer, without a lab | all arrive | 1 | 5 minutes left |
-| `clean` | a normal lab with `range test`, which must delete it | ready | 11 | 35 minutes left |
-| `keep` | a normal lab with `range create`, which must keep it. Then `range delete` | ready | 11 | 35 minutes left |
-| `dns-on` | a lab whose AWS DNS server is on | blocked | 11 | 35 minutes left |
-| `listener-off` | stops the listener, tests a normal lab, starts it again | inconclusive | 13 | 35 minutes left |
+| Case | What it does | Must end as | Login needed |
+|---|---|---|---|
+| `controls` | sends tokens from this computer, without a lab | all arrive | 5 minutes left |
+| `clean` | a normal lab with `range test`, which must delete it | ready | 35 minutes left |
+| `keep` | a normal lab with `range create`, which must keep it. Then `range delete` | ready | 35 minutes left |
+| `dns-on` | a lab whose AWS DNS server is on | blocked | 35 minutes left |
+| `listener-off` | stops the listener, tests a normal lab, starts it again | inconclusive | 35 minutes left |
 
 For the whole experiment, run `controls`, `dns-on`, `listener-off`, `clean`, `clean` and
 `keep`. The last three are three clean labs in a row: if one of them fails, start again with
 the first of the three.
 
-The minutes are estimates. All cases use `range-operator`, which needs the MFA code, and
-`range-read`, which does not. One login lasts an hour, which is enough for two labs and maybe
-a third. A case that has too little time left stops before it builds anything. That is not a
+All cases use `range-operator`, which needs the MFA code, and `range-read`, which does not. One login
+lasts an hour. A case that has too little time left stops before it builds anything. That is not a
 failed run. To get a new login while the old one still works:
 
 ```bash
@@ -61,7 +60,7 @@ lab's `runs/LAB_ID/report.json` has every check. Git ignores both.
   listener is the only reason why the result is inconclusive. So all other checks worked. A
   result of "ready" here would be the worst possible bug.
 
-What it does not test: other leaks, which come in phase 4, and how often a result is wrong.
+What it does not test: [the other three leaks](leaks.md), and how often a result is wrong.
 
 ## Result
 
@@ -77,7 +76,9 @@ passed on the first try.
 | `clean` | no path found, lab deleted | 131 seconds |
 | `keep` | no path found, lab kept until we deleted it | 130 seconds |
 
-A whole case takes 8 to 11 minutes, because building the lab takes almost 6.
+This ran before all labs shared [the hub](hub.md). A whole case took 8 to 11 minutes, because every
+lab waited almost 6 for a tunnel endpoint of its own. `listener-off` and `keep` have not run again
+since then.
 
 **The leak was real.** The `dns-on` lab had no internet gateway, no public address and no
 firewall rule that lets anything out of the lab. Still, both machines got tokens out to our listener on the
@@ -92,4 +93,4 @@ internet, inside questions to the AWS DNS server. This is what each part said:
 So a port scan alone would have called this lab closed.
 
 What this does not show: one planted leak is not every leak, and five labs are too few to
-say how often the test is wrong. The other leaks come in phase 4.
+say how often the test is wrong. [Experiment 5](experiment-05.md) has all four leaks and more labs.

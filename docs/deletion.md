@@ -56,7 +56,8 @@ then, because the account asks too much at once. The janitor repeats such a call
 times, and what still fails is tried again 30 seconds later. The same happens if the account
 may not run enough Lambdas at once, which is
 [possible in a new one](https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html).
-Nine timers and the hourly check need 10.
+Nine timers and the hourly check need 10. In [experiment 2](experiment-02.md#nine-labs-at-once) nine
+timers went off within seconds of each other, and everything was deleted.
 
 **What a sleeping laptop can do.** OpenTofu runs under a time limit that ends 5 minutes
 before the lab expires, but that clock stops while the laptop sleeps. If it falls asleep
