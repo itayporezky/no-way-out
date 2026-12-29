@@ -142,7 +142,8 @@ func (l *Login) Run(ctx context.Context, address, user string, stdin []byte, max
 
 // Send is Run for much input: it reads stdin piece by piece while the command runs, so
 // hundreds of megabytes are never in memory. If stdin fails, the command sees its input
-// end too early, and Send fails.
+// end too early, and Send fails. Send cannot return while a Read of stdin waits, so give it
+// files, and nothing that can wait for ever.
 func (l *Login) Send(ctx context.Context, address, user string, stdin io.Reader, maxOutput int, command string) ([]byte, error) {
 	if ip, err := netip.ParseAddr(address); err != nil || !ip.Is4() || !ip.IsPrivate() || !userPattern.MatchString(user) {
 		return nil, fmt.Errorf("%q and %q are not a private IPv4 address and a user", address, user)
