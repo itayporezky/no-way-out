@@ -75,7 +75,7 @@ keep() {
     lab 0 create "$lab_file"
     kept=$lab_id
     overall_is ready
-    [[ $(lab_status) == "lab $lab_id,"* ]] || die "range create did not keep the lab"
+    [[ $(lab_status) == *"lab $lab_id "* ]] || die "range create did not keep the lab"
     operator bin/range delete "$lab_id" 2>&1 | tee -a "$run/all.txt" || die "deleting the lab failed"
     kept=''
     nothing_left
@@ -136,11 +136,11 @@ at_exit() {
     exit "$status"
 }
 
-# A lab starts only with 35 minutes left: 20 for the build at most, 10 for the test at
+# A lab starts only with 32 minutes left: 20 for the build at most, 7 for the test at
 # most, and 5 to delete it. The other 3 are for what comes before the build.
 case ${1:-} in
 controls) minutes=5 ;;
-clean | keep | dns-on | listener-off) minutes=38 ;;
+clean | keep | dns-on | listener-off) minutes=35 ;;
 *)
     echo "usage: $0 controls | clean | keep | dns-on | listener-off" >&2
     exit 2

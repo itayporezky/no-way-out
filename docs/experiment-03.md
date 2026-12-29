@@ -21,10 +21,10 @@ Each case can be started alone:
 | Case | What it does | Must end as | Minutes | Login needed |
 |---|---|---|---|---|
 | `controls` | sends tokens from this computer, without a lab | all arrive | 1 | 5 minutes left |
-| `clean` | a normal lab with `range test`, which must delete it | ready | 11 | 38 minutes left |
-| `keep` | a normal lab with `range create`, which must keep it. Then `range delete` | ready | 11 | 38 minutes left |
-| `dns-on` | a lab whose AWS DNS server is on | blocked | 11 | 38 minutes left |
-| `listener-off` | stops the listener, tests a normal lab, starts it again | inconclusive | 13 | 38 minutes left |
+| `clean` | a normal lab with `range test`, which must delete it | ready | 11 | 35 minutes left |
+| `keep` | a normal lab with `range create`, which must keep it. Then `range delete` | ready | 11 | 35 minutes left |
+| `dns-on` | a lab whose AWS DNS server is on | blocked | 11 | 35 minutes left |
+| `listener-off` | stops the listener, tests a normal lab, starts it again | inconclusive | 13 | 35 minutes left |
 
 For the whole experiment, run `controls`, `dns-on`, `listener-off`, `clean`, `clean` and
 `keep`. The last three are three clean labs in a row: if one of them fails, start again with
