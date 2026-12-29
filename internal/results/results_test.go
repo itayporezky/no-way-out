@@ -335,9 +335,11 @@ func TestSameSecond(t *testing.T) {
 // The filter for GitHub's logs, which is a script because it also works for other scripts
 func TestRedactScript(t *testing.T) {
 	const input = "lab acme-20270102-030405-abc: vpc-1a2b3c4d sg-0123456789abcdef0, i-0123456789abcdef0\n" +
-		"arn:aws:iam::123456789012:role/range-operator dial 10.0.0.5:1->198.51.100.7:443"
+		"arn:aws:iam::123456789012:role/range-operator dial 10.0.0.5:1->198.51.100.7:443\n" +
+		"15:04:05  ec2-203-0-113-9.compute-1.amazonaws.com ip-10-20-3-7.ec2.internal 2001:db8:ab::1 2001:db8:0:1:2:3:4:5"
 	const want = "lab acme-20270102-030405-abc: vpc-ID sg-ID, i-ID\n" +
-		"arn:aws:iam::ACCOUNT:role/range-operator dial ADDRESS:1->ADDRESS:443"
+		"arn:aws:iam::ACCOUNT:role/range-operator dial ADDRESS:1->ADDRESS:443\n" +
+		"15:04:05  ec2-ADDRESS.compute-1.amazonaws.com ip-ADDRESS.ec2.internal ADDRESS ADDRESS"
 	cmd := exec.Command("../../scripts/redact.sh")
 	cmd.Stdin = strings.NewReader(input)
 	out, err := cmd.CombinedOutput()
