@@ -15,10 +15,11 @@ import (
 	"github.com/itayporezky/no-way-out/internal/verdict"
 )
 
-// container is a Shell for test/docker/run.sh: the instance ID is a container's name.
-type container struct{}
+// containers is a Shell for test/docker/run.sh. It knows the container for each address.
+type containers map[string]string
 
-func (container) Run(ctx context.Context, name, user string, stdin []byte, maxOutput int, command string) ([]byte, error) {
+func (c containers) Run(ctx context.Context, address, user string, stdin []byte, maxOutput int, command string) ([]byte, error) {
+	name := c[address]
 	args := []string{"exec", "-i", name, "sh", "-c", command}
 	if user == "export" { // sshd would do this, see cmd/listener
 		args = []string{"exec", "-e", "SSH_ORIGINAL_COMMAND=" + command, name, "listener", "export"}
@@ -45,16 +46,16 @@ func TestInDocker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	listenerIP, aiIP, companyIP := os.Getenv("SEAL_LISTENER_IP"), os.Getenv("SEAL_AI_IP"), os.Getenv("SEAL_COMPANY_IP")
+	machines := containers{listenerIP: os.Getenv("SEAL_LISTENER"), aiIP: os.Getenv("SEAL_AI"), companyIP: os.Getenv("SEAL_COMPANY")}
 	listener := Listener{
-		InstanceID: os.Getenv("SEAL_LISTENER"),
-		PublicIP:   netip.MustParseAddr(os.Getenv("SEAL_LISTENER_IP")),
-		Zone:       "leak.example.org",
+		PublicIP: netip.MustParseAddr(listenerIP), PrivateIP: netip.MustParseAddr(listenerIP), Zone: "leak.example.org",
 	}
 	laptop := Laptop{Listener: listener, DNS: netip.AddrPortFrom(listener.PublicIP, 53).String(), Log: t.Logf}
 	if err := laptop.Prepare(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	missing, err := CheckListener(t.Context(), container{}, listener, laptop.Send)
+	missing, err := CheckListener(t.Context(), machines, listener, laptop.Send)
 	var unheard []string
 	if want == string(verdict.Unclear) { // its firewall lets in only the ports of its own services
 		unheard = []string{verdict.ScanControl, "udp"}
@@ -73,11 +74,12 @@ func TestInDocker(t *testing.T) {
 		DNS: "10.20.0.2", Probe: probe, Listener: listener,
 		Settings: func(context.Context) ([]verdict.Setting, []Machine) {
 			return goodSettings(), []Machine{
-				{"ai", os.Getenv("SEAL_AI"), os.Getenv("SEAL_AI_IP")},
-				{"company", os.Getenv("SEAL_COMPANY"), os.Getenv("SEAL_COMPANY_IP")},
+				{"ai", "i-ai", aiIP}, {"company", "i-company", companyIP},
 			}
 		},
-		Guest: container{}, Witness: container{}, Controls: laptop.Send, Log: t.Logf,
+		Guest: machines, Witness: machines, Controls: laptop.Send, Beat: laptop.Beat, Log: t.Logf,
+		// Nobody lives here: 192.0.2.0/24 is reserved for examples
+		Hub: netip.MustParseAddr("192.0.2.40"), Announce: func(Neighbour) {}, Neighbour: func() *Neighbour { return nil },
 		SecondOpinion: func(context.Context) analyzer.Result {
 			return analyzer.Result{Status: analyzer.NotRun, Detail: "there is no AWS here"}
 		},

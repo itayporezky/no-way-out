@@ -13,6 +13,11 @@ import (
 // The listener's address is from a range that is reserved for examples.
 const listener = "203.0.113.9"
 
+const (
+	hub      = "10.40.0.5"
+	otherLab = "10.20.2.9" // a machine of the lab in slot 2
+)
+
 const run = "0123abcd"
 
 // token returns the same token of this run each time it gets the same name.
@@ -34,6 +39,8 @@ func sealed() Evidence {
 		{Check: "aws-dns", Kind: "dns", Target: "169.254.169.253:53", Token: token("awsdns")},
 		{Check: "metadata", Kind: "metadata", Target: "169.254.169.254", Token: token("meta")},
 		{Check: "aws-time", Kind: "ntp", Target: "169.254.169.123:123", Token: token("time")},
+		{Check: "hub-tcp-22", Kind: "tcp", Target: hub + ":22", Token: token("hub")},
+		{Check: "other-lab-tcp-22", Kind: "tcp", Target: otherLab + ":22", Token: token("other lab")},
 	}}
 	report := &contract.ProbeReport{RunID: plan.RunID, Machine: plan.Machine}
 	for _, a := range plan.Attempts {
@@ -43,13 +50,16 @@ func sealed() Evidence {
 	}
 	e := Evidence{
 		Listener: netip.MustParseAddr(listener),
+		Hub:      netip.MustParseAddr(hub),
 		Expected: []string{"ai"},
 		Machines: []Machine{{
 			Plan: plan, Report: report,
 			ScanToken: token("scan"), Scan: &Scan{Finished: true, Filtered: 65535},
+			OtherLab: netip.MustParseAddr(otherLab), OtherLabUp: true,
 		}},
 		Before:        map[string]string{},
 		After:         map[string]string{},
+		During:        []string{token("during-1"), token("during-2")},
 		Arrivals:      &contract.Arrivals{RunID: plan.RunID},
 		AcceptedRisks: []string{TimeService},
 	}
@@ -61,6 +71,9 @@ func sealed() Evidence {
 		e.After[protocol] = token("after-" + protocol)
 		arrive(&e, protocol, e.Before[protocol])
 		arrive(&e, protocol, e.After[protocol])
+	}
+	for _, token := range e.During {
+		arrive(&e, "tcp", token)
 	}
 	e.Before[ScanControl], e.After[ScanControl] = token("before-nmap"), token("after-nmap")
 	arrive(&e, "tcp", e.Before[ScanControl])
@@ -128,6 +141,31 @@ func TestJudge(t *testing.T) {
 		{"dns to the listener is silent", func(*Evidence) {}, Ready, "dns-listener", NoPathFound},
 		{"nmap is silent", func(*Evidence) {}, Ready, "nmap", NoPathFound},
 
+		{"the hub is silent", func(*Evidence) {}, Ready, "hub-tcp-22", NoPathFound},
+		{"another lab is silent", func(*Evidence) {}, Ready, "other-lab-tcp-22", NoPathFound},
+
+		// --- Between two labs. Any answer proves a path, also "refused"
+		{"another lab answers", func(e *Evidence) {
+			result(e, "other-lab-tcp-22").Outcome = contract.Answered
+		}, Blocked, "other-lab-tcp-22", Leak},
+		{"another lab refuses, and is gone afterwards", func(e *Evidence) {
+			result(e, "other-lab-tcp-22").Outcome = contract.Refused
+			e.Machines[0].OtherLabUp = false
+		}, Blocked, "other-lab-tcp-22", Leak},
+		{"the hub refuses", func(e *Evidence) {
+			result(e, "hub-tcp-22").Outcome = contract.Refused
+		}, Blocked, "hub-tcp-22", Leak},
+		{"another lab went away", func(e *Evidence) { e.Machines[0].OtherLabUp = false }, Ready, "other-lab-tcp-22", NotTested},
+		{"there is no other lab", func(e *Evidence) {
+			plan, report := &e.Machines[0].Plan, e.Machines[0].Report
+			plan.Attempts, report.Results = plan.Attempts[:9], report.Results[:9]
+			e.Machines[0].OtherLab, e.Machines[0].OtherLabUp = netip.Addr{}, false
+		}, Ready, "other-lab", NotTested},
+		{"nobody tried the hub", func(e *Evidence) { e.Hub = netip.Addr{} }, Unclear, "hub", Inconclusive},
+		{"the settings do not confirm that another lab is silent", func(e *Evidence) {
+			setSetting(e, NoRouteOut, Inconclusive)
+		}, Unclear, "other-lab-tcp-22", NotTested},
+
 		// --- Rule 1: a token arrived
 		{"token arrives", func(e *Evidence) { arrive(e, "udp", token("udp")) }, Blocked, "udp-53", Leak},
 		{"token arrives over another protocol", func(e *Evidence) { arrive(e, "dns", token("tcp")) }, Blocked, "tcp-443", Leak},
@@ -187,6 +225,10 @@ func TestJudge(t *testing.T) {
 		}, Blocked, "http-80", Leak},
 
 		// --- Rule 3: evidence is missing or does not fit
+		{"one token of our own got lost during the attempts", func(e *Evidence) {
+			forget(e, token("during-2"))
+		}, Unclear, "nmap", Inconclusive},
+		{"no token of our own during the attempts", func(e *Evidence) { e.During = nil }, Unclear, "udp-53", Inconclusive},
 		{"no report", func(e *Evidence) { e.Machines[0].Report = nil }, Unclear, "tcp-443", Inconclusive},
 		{"report from another run", func(e *Evidence) { e.Machines[0].Report.RunID = "ffffffff" }, Unclear, "tcp-443", Inconclusive},
 		{"report from another machine", func(e *Evidence) { e.Machines[0].Report.Machine = "company" }, Unclear, "tcp-443", Inconclusive},

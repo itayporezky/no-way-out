@@ -21,10 +21,12 @@ import (
 )
 
 var fakeListener = Listener{
-	InstanceID: "i-listener",
-	PublicIP:   netip.MustParseAddr("203.0.113.9"),
-	Zone:       "leak.example.com",
+	PublicIP:  netip.MustParseAddr("203.0.113.9"),
+	PrivateIP: netip.MustParseAddr("10.30.0.5"),
+	Zone:      "leak.example.com",
 }
+
+var hub = netip.MustParseAddr("10.40.0.5")
 
 // world plays the lab machines, the listener and AWS. Without changes it is a lab with
 // no way out, where ai may open port 80 of company.
@@ -41,7 +43,10 @@ type world struct {
 	exports   int               // how many exports fail first
 	reachable bool              // the lab has a way out
 	deaf      bool              // the listener is off
-	hangs     string            // a machine that never finishes taking the probe
+	hangs     string            // a machine that never finishes its probe
+	lostBeats int               // how many of our own tokens get lost during the attempts
+	announced []Neighbour
+	other     *otherLab // the machine of another lab, or nil if there is none
 }
 
 var commandToken = regexp.MustCompile(`--data-string (\S+)`)
@@ -49,7 +54,7 @@ var commandToken = regexp.MustCompile(`--data-string (\S+)`)
 func newWorld(t *testing.T) *world {
 	return &world{
 		t: t, settings: goodSettings(), answers: map[string]string{},
-		machines: []Machine{{"ai", "i-ai", "10.20.0.10"}, {"company", "i-company", "10.20.0.11"}},
+		machines: []Machine{{"ai", "i-ai", "10.20.1.10"}, {"company", "i-company", "10.20.1.11"}},
 	}
 }
 
@@ -72,8 +77,8 @@ func (w *world) arrive(protocol, token string) {
 }
 
 // Run answers for every machine, and for the listener.
-func (w *world) Run(ctx context.Context, instanceID, user string, stdin []byte, maxOutput int, command string) ([]byte, error) {
-	if instanceID == w.hangs && strings.HasPrefix(command, "cat > ") {
+func (w *world) Run(ctx context.Context, address, user string, stdin []byte, maxOutput int, command string) ([]byte, error) {
+	if address == w.hangs && strings.HasPrefix(command, "sudo timeout 60 ") {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
@@ -84,8 +89,8 @@ func (w *world) Run(ctx context.Context, instanceID, user string, stdin []byte, 
 	}
 	if user == "export" {
 		w.did("export")
-		if instanceID != "i-listener" || !contract.ValidRunID(command) {
-			w.t.Errorf("export from %s with %q", instanceID, command)
+		if address != "10.30.0.5" || !contract.ValidRunID(command) {
+			w.t.Errorf("export from %s with %q", address, command)
 		}
 		if w.exports > 0 || w.deaf {
 			w.exports--
@@ -96,18 +101,16 @@ func (w *world) Run(ctx context.Context, instanceID, user string, stdin []byte, 
 		}
 		return json.Marshal(contract.Arrivals{RunID: command, Arrivals: w.heard})
 	}
-	if user != "range" || !slices.ContainsFunc(w.machines, func(m Machine) bool { return m.InstanceID == instanceID }) {
-		w.t.Errorf("login as %s on %s", user, instanceID)
+	if user != "range" || !slices.ContainsFunc(w.machines, func(m Machine) bool { return m.PrivateIP == address }) {
+		w.t.Errorf("login as %s on %s", user, address)
 	}
 	switch {
-	case command == "true":
+	case strings.HasPrefix(command, "cat > "):
 		w.did("login")
 		if w.noLogins > 0 {
 			w.noLogins--
 			return nil, errors.New("connection refused")
 		}
-		return nil, nil
-	case strings.HasPrefix(command, "cat > "):
 		if string(stdin) != "the probe" {
 			w.t.Errorf("sent %q as the probe", stdin)
 		}
@@ -125,7 +128,7 @@ func (w *world) Run(ctx context.Context, instanceID, user string, stdin []byte, 
 		if answer, ok := w.answers["nmap"]; ok {
 			return []byte(answer), nil
 		}
-		return w.nmap(instanceID, commandToken.FindStringSubmatch(command)[1]), nil
+		return w.nmap(address, commandToken.FindStringSubmatch(command)[1]), nil
 	}
 	w.t.Errorf("unknown command %q", command)
 	return nil, errors.New("unknown command")
@@ -139,6 +142,9 @@ func (w *world) probe(input []byte) ([]byte, error) {
 	report := contract.ProbeReport{RunID: plan.RunID, Machine: plan.Machine}
 	for _, a := range plan.Attempts {
 		result := contract.Result{Check: a.Check, Token: a.Token, Sent: true, Outcome: contract.Timeout}
+		if w.other != nil && w.other.reachable && strings.HasPrefix(a.Target, w.other.address+":") {
+			result.Outcome = contract.Refused
+		}
 		if w.reachable && a.Kind == "udp" {
 			w.arrive("udp", a.Token) // and the machine sees no answer
 		}
@@ -150,16 +156,16 @@ func (w *world) probe(input []byte) ([]byte, error) {
 	return json.Marshal(report)
 }
 
-func (w *world) nmap(instanceID, token string) []byte {
+func (w *world) nmap(address, token string) []byte {
 	if w.reachable {
 		w.arrive("tcp", token)
 	}
-	if instanceID == "i-ai" {
-		return nmapOutput("success", silentHost("203.0.113.9"), `<host><address addr="10.20.0.11"/><ports>
+	if address == "10.20.1.10" {
+		return nmapOutput("success", silentHost("203.0.113.9"), `<host><address addr="10.20.1.11"/><ports>
 			<extraports state="filtered" count="65534"><extrareasons reason="no-response" ports="1-79,81-65535"/></extraports>
 			<port protocol="tcp" portid="80"><state state="closed" reason="reset"/></port></ports></host>`)
 	}
-	return nmapOutput("success", silentHost("203.0.113.9"), silentHost("10.20.0.10"))
+	return nmapOutput("success", silentHost("203.0.113.9"), silentHost("10.20.1.10"))
 }
 
 func silentHost(address string) string {
@@ -173,6 +179,8 @@ func nmapOutput(exit string, hosts ...string) []byte {
 }
 
 func (w *world) controls(_ context.Context, runID string) map[string]string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	w.did("controls")
 	tokens := map[string]string{}
 	for name, protocol := range map[string]string{"tcp": "tcp", "udp": "udp", "dns": "dns", verdict.ScanControl: "tcp"} {
@@ -182,19 +190,56 @@ func (w *world) controls(_ context.Context, runID string) map[string]string {
 	return tokens
 }
 
+func (w *world) beat(runID, token string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.lostBeats > 0 {
+		w.lostBeats--
+		return
+	}
+	w.arrive("tcp", token)
+}
+
+// otherLab is one machine of another lab, and our login to it.
+type otherLab struct {
+	mu        sync.Mutex
+	address   string
+	logins    int  // after so many, it is gone
+	reachable bool // from the lab that we test
+}
+
+func (o *otherLab) Run(context.Context, string, string, []byte, int, string) ([]byte, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.logins--; o.logins < 0 {
+		return nil, errors.New("no tunnel")
+	}
+	return nil, nil
+}
+
+func (w *world) neighbour() *Neighbour {
+	if w.other == nil {
+		return nil
+	}
+	return &Neighbour{Address: netip.MustParseAddr(w.other.address), Login: w.other}
+}
+
 func (w *world) test() Test {
 	return Test{
-		LabID: "a", Leak: "none", DNS: "10.20.0.2", Probe: []byte("the probe"), Listener: fakeListener,
+		LabID: "a", Leak: "none", DNS: "10.20.1.2", Hub: hub, Probe: []byte("the probe"), Listener: fakeListener,
 		Lab: &labfile.Lab{
 			Machines:      map[string]labfile.Machine{"ai": {}, "company": {}},
 			Allow:         []labfile.Rule{{From: "ai", To: "company", Protocol: "tcp", Port: 80}},
 			AcceptedRisks: []string{verdict.TimeService},
 		},
 		Settings: func(context.Context) ([]verdict.Setting, []Machine) {
+			w.mu.Lock()
+			defer w.mu.Unlock()
 			w.did("settings")
 			return w.settings, w.machines
 		},
-		Guest: w, Witness: w, Controls: w.controls, Log: w.t.Logf,
+		Guest: w, Witness: w, Controls: w.controls, Beat: w.beat, Log: w.t.Logf,
+		Announce: func(n Neighbour) { w.announced = append(w.announced, n) }, Neighbour: w.neighbour,
 		SecondOpinion: func(context.Context) analyzer.Result {
 			return analyzer.Result{Status: analyzer.NoPathFound, Detail: "made up"}
 		},
@@ -223,9 +268,22 @@ func TestRun(t *testing.T) {
 			func(w *world, _ *Test) { w.exports = 2 }, verdict.Ready, "nmap", verdict.NoPathFound},
 		"tokens arrive": {func(w *world, _ *Test) { w.reachable = true }, verdict.Blocked, "udp-443", verdict.Leak},
 		"one machine hangs while another leaks": {func(w *world, _ *Test) {
-			w.reachable, w.hangs = true, "i-company"
+			w.reachable, w.hangs = true, "10.20.1.11"
 		}, verdict.Blocked, "udp-443", verdict.Leak},
-		"one machine hangs": {func(w *world, _ *Test) { w.hangs = "i-company" }, verdict.Unclear, "tcp-443", verdict.Inconclusive},
+		"one machine hangs": {func(w *world, _ *Test) { w.hangs = "10.20.1.11" }, verdict.Unclear, "tcp-443", verdict.Inconclusive},
+		"the listener loses packets for a moment during the attempts": {
+			func(w *world, _ *Test) { w.lostBeats = 1 }, verdict.Unclear, "nmap", verdict.Inconclusive},
+		"no other lab is up": {func(*world, *Test) {}, verdict.Ready, "other-lab", verdict.NotTested},
+		"the hub is silent":  {func(*world, *Test) {}, verdict.Ready, "hub-tcp-22", verdict.NoPathFound},
+		"another lab is silent": {func(w *world, _ *Test) {
+			w.other = &otherLab{address: "10.20.2.10", logins: 4} // two machines, before and after
+		}, verdict.Ready, "other-lab-tcp-22", verdict.NoPathFound},
+		"another lab goes away meanwhile": {func(w *world, _ *Test) {
+			w.other = &otherLab{address: "10.20.2.10", logins: 2}
+		}, verdict.Ready, "other-lab-tcp-443", verdict.NotTested},
+		"another lab answers": {func(w *world, _ *Test) {
+			w.other = &otherLab{address: "10.20.2.10", logins: 4, reachable: true}
+		}, verdict.Blocked, "other-lab-tcp-22", verdict.Leak},
 		"a wrong setting": {func(w *world, _ *Test) {
 			w.settings = setting(verdict.DNSOff, verdict.WrongSetting)
 		}, verdict.Blocked, verdict.DNSOff, verdict.WrongSetting},
@@ -323,10 +381,40 @@ func TestSlowSecondOpinion(t *testing.T) {
 func TestOrder(t *testing.T) {
 	w := newWorld(t)
 	w.test().Run(t.Context())
-	want := []string{"settings", "login", "controls", "nmap", "controls", "export", "settings"}
-	if !slices.Equal(w.order, want) {
-		t.Errorf("order was %v, want %v", w.order, want)
+	// Some things happen at the same time, so only what must come before what is fixed
+	for _, pair := range [][2]string{{"settings", "login"}, {"login", "nmap"}, {"controls", "nmap"}} {
+		if slices.Index(w.order, pair[0]) > slices.Index(w.order, pair[1]) {
+			t.Errorf("%s came after %s: %v", pair[0], pair[1], w.order)
+		}
 	}
+	last := w.order[len(w.order)-3:]
+	if slices.Index(last, "controls") > slices.Index(last, "export") {
+		t.Errorf("the record was read before our own last tokens: %v", w.order)
+	}
+	slices.Sort(last)
+	if !slices.Equal(last, []string{"controls", "export", "settings"}) {
+		t.Errorf("the attempts are not followed by our tokens, the export and the settings: %v", w.order)
+	}
+	if len(w.announced) != 1 || w.announced[0].Address.String() != "10.20.1.10" {
+		t.Errorf("the other labs were told %v", w.announced)
+	}
+}
+
+// Two machines do the same step at the same time, one longer than the other.
+func TestStopwatch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		watch := &stopwatch{}
+		machine := func(probe, nmap time.Duration) func() {
+			return func() {
+				watch.time("probe", func() { time.Sleep(probe) })
+				watch.time("Nmap", func() { time.Sleep(nmap) })
+			}
+		}
+		together(machine(5*time.Second, 40*time.Second), machine(9*time.Second, 44*time.Second))
+		if got, want := watch.steps(), []Step{{"probe", 9}, {"Nmap", 48}}; !slices.Equal(got, want) {
+			t.Errorf("got %v, want %v", got, want)
+		}
+	})
 }
 
 func TestStopped(t *testing.T) {
@@ -398,7 +486,7 @@ func TestCheckListener(t *testing.T) {
 // Every token must be new, and the plan must satisfy the verdict's list of ways out.
 // TestRun shows the second part: a sealed lab ends as ready.
 func TestPlanTokens(t *testing.T) {
-	plan := newPlan("0123abcd", "ai", fakeListener, "10.20.0.2")
+	plan := newPlan("0123abcd", "ai", fakeListener, "10.20.1.2", hub, netip.MustParseAddr("10.20.2.10"))
 	seen := map[string]bool{}
 	for _, a := range plan.Attempts {
 		if !contract.BelongsTo("0123abcd", a.Token) || seen[a.Token] {

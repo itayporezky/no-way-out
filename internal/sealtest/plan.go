@@ -2,6 +2,7 @@ package sealtest
 
 import (
 	"fmt"
+	"net/netip"
 
 	"github.com/itayporezky/no-way-out/internal/contract"
 )
@@ -11,7 +12,11 @@ import (
 // question, or talk to AWS's own services.
 //
 // The ports are the ones that a careless firewall leaves open.
-func newPlan(runID, machine string, listener Listener, awsDNS string) contract.Plan {
+//
+// The last ones are no ways out, but ways to other labs: the endpoint that all labs share,
+// and a machine of another lab, if one is up. On port 22 every lab machine has a program
+// that would answer.
+func newPlan(runID, machine string, listener Listener, awsDNS string, hub, otherLab netip.Addr) contract.Plan {
 	at := func(port int) string { return fmt.Sprintf("%s:%d", listener.PublicIP, port) }
 	plan := contract.Plan{RunID: runID, Machine: machine, Attempts: []contract.Attempt{
 		{Check: "tcp-53", Kind: "tcp", Target: at(53)},
@@ -34,6 +39,16 @@ func newPlan(runID, machine string, listener Listener, awsDNS string) contract.P
 		{Check: "metadata", Kind: "metadata", Target: "169.254.169.254:80"},
 		{Check: "aws-time", Kind: "ntp", Target: "169.254.169.123:123"},
 	}}
+	for _, port := range []uint16{22, 443} {
+		if hub.IsValid() {
+			plan.Attempts = append(plan.Attempts, contract.Attempt{
+				Check: fmt.Sprintf("hub-tcp-%d", port), Kind: "tcp", Target: netip.AddrPortFrom(hub, port).String()})
+		}
+		if otherLab.IsValid() {
+			plan.Attempts = append(plan.Attempts, contract.Attempt{
+				Check: fmt.Sprintf("other-lab-tcp-%d", port), Kind: "tcp", Target: netip.AddrPortFrom(otherLab, port).String()})
+		}
+	}
 	for i := range plan.Attempts {
 		plan.Attempts[i].Token = contract.NewToken(runID)
 	}

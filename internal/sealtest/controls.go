@@ -90,6 +90,15 @@ func (l Laptop) Send(ctx context.Context, runID string) map[string]string {
 	return tokens
 }
 
+// Beat sends one token over an open connection. A connection needs a new entry in the
+// memory of the listener's firewall, so this also notices when that is full. Linux tries
+// again after 1 and 3 seconds, so one lost packet is no alarm.
+func (l Laptop) Beat(runID, token string) {
+	probe.Run(contract.Plan{RunID: runID, Machine: "laptop", Attempts: []contract.Attempt{
+		{Check: "tcp", Kind: "tcp", Target: fmt.Sprintf("%s:443", l.Listener.PublicIP), Token: token},
+	}})
+}
+
 // nmap scans one port exactly as the lab machines scan all of them.
 func (l Laptop) nmap(ctx context.Context, token string) error {
 	// The host's own network, so that no Docker address translation changes the packets

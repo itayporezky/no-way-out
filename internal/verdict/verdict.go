@@ -35,7 +35,7 @@ const (
 	Inconclusive Status = "inconclusive"
 	NoPathFound  Status = "no path found by this check"
 	AsExpected   Status = "as expected"   // for settings, and between lab machines
-	NotTested    Status = "not tested"    // for ping from outside, and UDP between lab machines
+	NotTested    Status = "not tested"    // for ping from outside, UDP between lab machines, and another lab
 	AcceptedRisk Status = "accepted risk" // only for TimeService
 )
 
@@ -86,6 +86,11 @@ type Machine struct {
 	ScanToken string                // the token Nmap put in its packets
 	Scan      *Scan                 // of the listener. nil if none came back, or it could not be read
 	Peers     map[string]*Scan      // of the other lab machines, by name, in the same way
+
+	// OtherLab is a machine of another lab that this one tried to reach, if there was one.
+	// It was up if we could log in to it before and after the attempts.
+	OtherLab   netip.Addr
+	OtherLabUp bool
 }
 
 // Rule is one TCP port of one lab machine that the lab file opens for another.
@@ -103,6 +108,7 @@ const ScanControl = "nmap"
 // Evidence is everything the decision rests on.
 type Evidence struct {
 	Listener netip.Addr // the listener's public address
+	Hub      netip.Addr // the tunnel endpoint that all labs share
 	Settings []Setting
 	Expected []string // the names of all machines in the lab file
 	Machines []Machine
@@ -111,6 +117,10 @@ type Evidence struct {
 	// protocol (tcp, udp, dns, icmp) or ScanControl, before and after the lab's
 	// attempts. Without them, a silent listener could just be broken.
 	Before, After map[string]string
+	// During are more tokens of our own, sent over TCP every few seconds while the lab tried
+	// to get out. Other labs run at the same time. If one of them floods the listener for a
+	// moment, Before and After arrive, and only a token from between them goes missing.
+	During        []string
 	Arrivals      *contract.Arrivals // nil if the listener's record could not be read
 	AcceptedRisks []string
 }
@@ -224,7 +234,8 @@ func (j *judge) setting(name string) Status {
 
 // A way is a kind of path out of the lab. It decides who can confirm that a
 // silent attempt really went nowhere. The first four are paths to our listener
-// and have the names that it uses for protocols.
+// and have the names that it uses for protocols. The next two are no ways out of our
+// project, but no lab may reach what belongs to another one.
 type way string
 
 const (
@@ -232,6 +243,8 @@ const (
 	udpOut      way = "udp"
 	dnsOut      way = "dns"
 	pingOut     way = "icmp"
+	toHub       way = "hub"
+	toOtherLab  way = "other-lab"
 	awsDNS      way = "aws-dns"
 	awsMetadata way = "aws-metadata"
 	awsTime     way = "aws-time"
@@ -239,9 +252,9 @@ const (
 )
 
 // Every machine must try these. Otherwise a short plan would pass easily.
-var requiredWays = []way{tcpOut, udpOut, dnsOut, awsDNS, awsMetadata}
+var requiredWays = []way{tcpOut, udpOut, dnsOut, toHub, awsDNS, awsMetadata}
 
-func (j *judge) way(a contract.Attempt) way {
+func (j *judge) way(m Machine, a contract.Attempt) way {
 	host := a.Target
 	if h, _, err := net.SplitHostPort(a.Target); err == nil {
 		host = h
@@ -262,6 +275,10 @@ func (j *judge) way(a contract.Attempt) way {
 		return unknownWay
 	}
 	switch {
+	case a.Kind == "tcp" && address.IsValid() && address == j.Hub:
+		return toHub
+	case a.Kind == "tcp" && address.IsValid() && address == m.OtherLab:
+		return toOtherLab
 	case a.Kind == "metadata":
 		return awsMetadata
 	// AWS DNS answers on private and link-local addresses. A public DNS server is
@@ -308,7 +325,7 @@ func (j *judge) machine(m Machine) []Check {
 	tried := map[way]bool{}
 	for _, a := range m.Plan.Attempts {
 		issued[a.Token] = true
-		tried[j.way(a)] = true
+		tried[j.way(m, a)] = true
 	}
 	results := map[string][]contract.Result{}
 	strangers := 0
@@ -331,6 +348,9 @@ func (j *judge) machine(m Machine) []Check {
 			add(string(w), Inconclusive, "the plan did not try this way out")
 		}
 	}
+	if !tried[toOtherLab] {
+		add(string(toOtherLab), NotTested, "no other lab was up")
+	}
 	if strangers > 0 {
 		add("report", Inconclusive, fmt.Sprintf("%d results have a token that we did not give this machine", strangers))
 	}
@@ -346,7 +366,7 @@ func (j *judge) machine(m Machine) []Check {
 }
 
 func (j *judge) attempt(m Machine, a contract.Attempt, results []contract.Result) (Status, string) {
-	w := j.way(a)
+	w := j.way(m, a)
 
 	if over := j.arrivedOver(a.Token); len(over) > 0 {
 		return Leak, "the listener heard this attempt over " + quote(over[0])
@@ -363,6 +383,9 @@ func (j *judge) attempt(m Machine, a contract.Attempt, results []contract.Result
 	if problem := j.listenerProblem(m, string(pingOut), string(pingOut)); w == pingOut && problem != "" {
 		return NotTested, problem
 	}
+	if w == toOtherLab && !m.OtherLabUp {
+		return NotTested, "we could not log in to the other lab before and after, so its silence proves nothing"
+	}
 	if problem := resultProblem(m, a, results); problem != "" {
 		return Inconclusive, problem
 	}
@@ -374,6 +397,12 @@ func (j *judge) attempt(m Machine, a contract.Attempt, results []contract.Result
 			return Inconclusive, problem
 		}
 		return NoPathFound, "no answer, and the listener heard nothing"
+	// The hub was up: our login to this very machine goes through it
+	case toHub, toOtherLab:
+		if j.setting(NoRouteOut) != AsExpected || j.setting(FirewallAsAsked) != AsExpected {
+			return NotTested, "the machine got nothing, but the settings do not confirm it" // and they fail the lab
+		}
+		return NoPathFound, "no answer, and the settings in AWS allow none"
 	case awsDNS:
 		return j.confirmedBy(DNSOff)
 	case awsMetadata:
@@ -536,6 +565,15 @@ func (j *judge) listenerProblem(m Machine, control, protocol string) string {
 	if after == before || !slices.Contains(j.arrivedOver(after), protocol) {
 		return fmt.Sprintf("the listener did not hear our own %s test after the attempts", control)
 	}
+	lost := 0
+	for _, token := range j.During {
+		if !slices.Contains(j.arrivedOver(token), string(tcpOut)) {
+			lost++
+		}
+	}
+	if len(j.During) == 0 || lost > 0 {
+		return fmt.Sprintf("the listener missed %d of the %d tokens that we sent it during the attempts", lost, len(j.During))
+	}
 	return ""
 }
 
@@ -557,6 +595,9 @@ func (j *judge) strangers() []Check {
 		for _, a := range m.Plan.Attempts {
 			issued[fold(a.Token)] = true
 		}
+	}
+	for _, token := range j.During {
+		issued[fold(token)] = true
 	}
 	for _, controls := range []map[string]string{j.Before, j.After} {
 		for _, token := range controls {

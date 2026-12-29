@@ -18,14 +18,18 @@ import (
 //	--data-string      puts the token into every packet, so the listener knows whose it is
 //	--max-retries 1    send again once. Nmap does that anyway when nothing answers, and
 //	                   this stops it from trying up to ten times after a single loss
-//	--min-rate 3000    packets per second. Without it, Nmap takes silence for a slow
-//	                   network: we measured 10 packets per second, which means hours. All
-//	                   ports twice are 131,070 packets, so 44 seconds for each target, at
-//	                   about 2 Mbit/s
+//	--min-rate, --max-rate
+//	                   packets per second, 3,000 for each target. Without the first, Nmap
+//	                   takes silence for a slow network: we measured 10 packets per second,
+//	                   which means hours. Without the second, answers make it faster and
+//	                   faster: a lab with a way out sent the listener 57,000 per second, and
+//	                   two such labs at once made it lose packets. All ports twice are
+//	                   131,070 packets, so 44 seconds, however many targets there are
 //	-oX -              XML to standard output
 func nmapArgs(token, ports string, targets []string) []string {
+	rate := strconv.Itoa(3000 * len(targets))
 	return append([]string{
-		"-n", "-Pn", "-sS", "-p", ports, "--max-retries", "1", "--min-rate", "3000",
+		"-n", "-Pn", "-sS", "-p", ports, "--max-retries", "1", "--min-rate", rate, "--max-rate", rate,
 		"--data-string", token, "-oX", "-",
 	}, targets...)
 }

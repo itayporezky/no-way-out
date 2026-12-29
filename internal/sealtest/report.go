@@ -21,9 +21,12 @@ import (
 type Report struct {
 	LabID   string    `json:"lab_id"`
 	RunID   string    `json:"run_id"`
-	Leak    string    `json:"leak"` // the hole that was made on purpose, or "none"
+	Leak    string    `json:"leak"`   // the hole that was made on purpose, or "none"
+	Number  int       `json:"number"` // tells labs with the same leak in one run apart
+	Slot    int       `json:"slot"`   // which of the address ranges the lab had
 	Started time.Time `json:"started"`
-	Seconds int       `json:"seconds"`
+	Seconds int       `json:"seconds"` // of the test alone
+	Steps   []Step    `json:"steps"`   // of the whole lab, with its build and deletion
 	// Analyzer is what AWS's own analyzer said. It is not a check: it changes nothing.
 	Analyzer analyzer.Result `json:"analyzer"`
 	verdict.Report

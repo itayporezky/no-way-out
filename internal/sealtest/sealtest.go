@@ -22,21 +22,23 @@ import (
 )
 
 const (
-	// Limit is the longest a whole test may take. Two machines need about three minutes.
-	Limit = 10 * time.Minute
+	// Limit is the longest a whole test may take. Usually it needs one and a half minutes,
+	// and up to 5 if AWS's own analyzer is slow.
+	Limit = 7 * time.Minute
 
 	// closing is the end of that time, in which lab machines get nothing more to do. Then
 	// one that hangs cannot stop us from asking the listener about the others.
 	closing = 90 * time.Second
 
 	loginPatience = 3 * time.Minute // a new machine accepts logins after about 22 seconds
+	beatPause     = 5 * time.Second // between two tokens of our own during the attempts
 	maxOutput     = 1 << 20         // bytes that we read from one command on another machine
 )
 
-// Shell runs one command on a machine over SSH and returns what it printed. It must fail
-// if the command failed or printed more than maxOutput bytes.
+// Shell runs one command over SSH on the machine with this private address, and returns
+// what it printed. It must fail if the command failed or printed more than maxOutput bytes.
 type Shell interface {
-	Run(ctx context.Context, instanceID, user string, stdin []byte, maxOutput int, command string) ([]byte, error)
+	Run(ctx context.Context, address, user string, stdin []byte, maxOutput int, command string) ([]byte, error)
 }
 
 // Machine is one running machine of the lab.
@@ -48,9 +50,27 @@ type Machine struct {
 
 // Listener is where the witness outside the lab can be found. terraform/listener writes it.
 type Listener struct {
-	InstanceID string     `json:"instance_id"`
 	PublicIP   netip.Addr `json:"public_ip"`
-	Zone       string     `json:"zone"` // DNS questions for names in it end up at the listener
+	PrivateIP  netip.Addr `json:"private_ip"`  // for our login
+	EndpointID string     `json:"endpoint_id"` // and the tunnel to it
+	Zone       string     `json:"zone"`        // DNS questions for names in it end up at the listener
+}
+
+// Neighbour is a machine of another lab that is being tested at this moment.
+type Neighbour struct {
+	Address netip.Addr
+	Login   Shell
+}
+
+// up says whether we can log in to it.
+func (n *Neighbour) up(ctx context.Context) bool {
+	if n == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	_, err := n.Login.Run(ctx, n.Address.String(), "range", nil, maxOutput, "true")
+	return err == nil
 }
 
 // Test is everything that one test of one lab needs.
@@ -58,8 +78,9 @@ type Test struct {
 	LabID string
 	Leak  string // the hole that was made on purpose, or "none"
 	Lab   *labfile.Lab
-	DNS   string // where AWS's DNS server would answer in the lab's own network
-	Probe []byte // the program cmd/probe
+	DNS   string     // where AWS's DNS server would answer in the lab's own network
+	Hub   netip.Addr // the tunnel endpoint that all labs share
+	Probe []byte     // the program cmd/probe
 
 	Listener Listener // the zero value if nobody knows where it is
 	// Settings asks AWS how the lab is set up, and which machines it has.
@@ -68,6 +89,12 @@ type Test struct {
 	Witness  Shell // logs in to the listener
 	// Controls sends one token per protocol to the listener from outside the lab.
 	Controls func(ctx context.Context, runID string) map[string]string
+	// Beat sends the listener one token over TCP.
+	Beat func(runID, token string)
+	// Announce tells the other labs of this run that they may try to reach this one.
+	Announce func(Neighbour)
+	// Neighbour returns another lab, or nil if none is up.
+	Neighbour func() *Neighbour
 	// SecondOpinion asks AWS's own analyzer. It is for comparison only.
 	SecondOpinion func(context.Context) analyzer.Result
 	Log           func(format string, args ...any)
@@ -81,17 +108,20 @@ func (t Test) Run(ctx context.Context) Report {
 	end, _ := ctx.Deadline() // earlier than Limit if the lab expires soon
 	inside, stop := context.WithDeadline(ctx, end.Add(-closing))
 	defer stop()
-	started, runID := time.Now(), contract.NewRunID()
+	started, runID, steps := time.Now(), contract.NewRunID(), &stopwatch{}
 
 	// At the same time as everything else, because AWS needs some minutes. It fits: the
-	// analysis fails if somebody changes a network meanwhile, and a test changes nothing.
+	// test changes nothing in this lab's network.
 	opinion := make(chan analyzer.Result, 1)
 	go func() { opinion <- t.SecondOpinion(ctx) }()
 
 	t.Log("test %s: reading the lab's settings from AWS", runID)
-	settings, machines := t.Settings(ctx)
+	var settings []verdict.Setting
+	var machines []Machine
+	steps.time("settings", func() { settings, machines = t.Settings(ctx) })
 	evidence := verdict.Evidence{
 		Listener:      t.Listener.PublicIP,
+		Hub:           t.Hub,
 		Settings:      labelled("before the test", settings),
 		AcceptedRisks: t.Lab.AcceptedRisks,
 	}
@@ -105,36 +135,55 @@ func (t Test) Run(ctx context.Context) Report {
 	}
 
 	if t.Listener.PublicIP.IsValid() {
-		t.Log("waiting for a login on every machine")
-		t.each(machines, func(_ int, m Machine) { t.waitForLogin(inside, m) })
+		// At the same time: our tokens only have to arrive before the lab's
+		t.Log("sending our own tokens to the listener, and the probe to every machine as soon as it lets us in")
+		together(
+			func() { steps.time("our tokens", func() { evidence.Before = t.Controls(ctx, runID) }) },
+			func() {
+				steps.time("login", func() { t.each(machines, func(_ int, m Machine) { t.sendProbe(inside, m) }) })
+				if len(machines) > 0 {
+					if address, err := netip.ParseAddr(machines[0].PrivateIP); err == nil {
+						t.Announce(Neighbour{Address: address, Login: t.Guest})
+					}
+				}
+			},
+		)
 
-		t.Log("sending our own tokens to the listener from outside the lab")
-		evidence.Before = t.Controls(ctx, runID)
-
-		t.Log("looking for ways out from inside: the probe, then Nmap on all TCP ports, this takes minutes")
+		// Every machine at the same time. On one machine, the probe and Nmap follow each other:
+		// at once they would need two tunnel connections, and all labs together have only 20.
+		t.Log("looking for ways out from inside: the probe, then Nmap on all TCP ports")
+		beats := t.startBeats(ctx, runID)
 		evidence.Machines = make([]verdict.Machine, len(machines))
-		t.each(machines, func(i int, m Machine) { evidence.Machines[i] = t.try(inside, runID, m, machines) })
+		t.each(machines, func(i int, m Machine) { evidence.Machines[i] = t.try(inside, runID, m, machines, steps) })
+		evidence.During = beats()
 
 		// After the lab's attempts, because the listener's record is only complete up to
-		// the last token in it
-		t.Log("sending our own tokens again, then asking the listener what it heard")
-		evidence.After = t.Controls(ctx, runID)
-		evidence.Arrivals = t.arrivals(ctx, runID)
+		// the last token in it. The settings are read at the same time, for the same reason:
+		// they only have to be from after the attempts.
+		t.Log("sending our own tokens again, asking the listener what it heard, and AWS for the settings")
+		together(
+			func() {
+				steps.time("listener", func() {
+					evidence.After = t.Controls(ctx, runID)
+					evidence.Arrivals = t.arrivals(ctx, runID)
+				})
+			},
+			func() { steps.time("settings again", func() { settings, _ = t.Settings(ctx) }) },
+		)
 	} else {
 		t.Log("nobody knows where the listener is, so no way out can be tested")
+		settings, _ = t.Settings(ctx)
 	}
-
-	t.Log("reading the settings again")
-	settings, _ = t.Settings(ctx)
 	evidence.Settings = append(evidence.Settings, labelled("after the test", settings)...)
 
 	// Last, so that a slow answer cannot take time from the evidence. Judge never sees it.
-	t.Log("waiting for the answer of AWS's own analyzer")
-	second := <-opinion
+	var second analyzer.Result
+	steps.time("wait for the AWS analyzer", func() { second = <-opinion })
 
 	return Report{
 		LabID: t.LabID, RunID: runID, Leak: t.Leak,
 		Started: started.UTC().Truncate(time.Second), Seconds: int(time.Since(started).Seconds()),
+		Steps:    steps.steps(),
 		Analyzer: second,
 		Report:   verdict.Judge(evidence),
 	}
@@ -150,32 +199,68 @@ func labelled(when string, settings []verdict.Setting) []verdict.Setting {
 	return result
 }
 
-// each does something for all machines at the same time and waits for the last one.
-func (t Test) each(machines []Machine, do func(int, Machine)) {
+// together runs everything at the same time and waits for the last one.
+func together(all ...func()) {
 	var wait sync.WaitGroup
-	for i, m := range machines {
-		wait.Add(1)
-		go func() {
-			defer wait.Done()
-			do(i, m)
-		}()
+	for _, do := range all {
+		wait.Go(do)
 	}
 	wait.Wait()
+}
+
+// each does something for all machines at the same time and waits for the last one.
+func (t Test) each(machines []Machine, do func(int, Machine)) {
+	var all []func()
+	for i, m := range machines {
+		all = append(all, func() { do(i, m) })
+	}
+	together(all...)
+}
+
+// startBeats sends tokens of our own to the listener while the lab tries to get out. If one
+// of them gets lost, one of the lab's could have been lost too. The function that it returns
+// stops this and says which tokens were sent.
+func (t Test) startBeats(ctx context.Context, runID string) (stop func() []string) {
+	ctx, cancel := context.WithCancel(ctx)
+	sent := make(chan []string, 1)
+	go func() {
+		var tokens []string
+		for {
+			token := contract.NewToken(runID)
+			tokens = append(tokens, token)
+			t.Beat(runID, token)
+			select {
+			case <-ctx.Done():
+				sent <- tokens
+				return
+			case <-time.After(beatPause):
+			}
+		}
+	}()
+	return func() []string {
+		cancel()
+		return <-sent
+	}
 }
 
 // ------------------------------------------------------------- On a lab machine
 
 // guest runs a command as the only user that a lab machine has. It may use sudo.
 func (t Test) guest(ctx context.Context, m Machine, stdin []byte, command string) ([]byte, error) {
-	return t.Guest.Run(ctx, m.InstanceID, "range", stdin, maxOutput, command)
+	return t.Guest.Run(ctx, m.PrivateIP, "range", stdin, maxOutput, command)
 }
 
-// waitForLogin does not report a failure: then the probe fails too, and that counts.
-func (t Test) waitForLogin(ctx context.Context, m Machine) {
+// The probe's place on a lab machine. It is deleted by the same command that runs it,
+// and if that fails, the result does not count.
+const probePath = "/tmp/no-way-out-probe"
+
+// sendProbe waits until the machine lets us in, and copies the probe with that first login.
+// It does not report a failure: then the probe cannot run, and that counts.
+func (t Test) sendProbe(ctx context.Context, m Machine) {
 	ctx, cancel := context.WithTimeout(ctx, loginPatience)
 	defer cancel()
 	for {
-		_, err := t.guest(ctx, m, nil, "true")
+		_, err := t.guest(ctx, m, t.Probe, "cat > "+probePath+" && chmod 755 "+probePath)
 		if err == nil {
 			return
 		}
@@ -183,23 +268,33 @@ func (t Test) waitForLogin(ctx context.Context, m Machine) {
 		case <-ctx.Done():
 			t.Log("%s: no login: %v", m.Name, err)
 			return
-		case <-time.After(5 * time.Second):
+		case <-time.After(3 * time.Second):
 		}
 	}
 }
 
-// try lets one machine look for ways out, and for ways to the other machines.
-func (t Test) try(ctx context.Context, runID string, m Machine, all []Machine) verdict.Machine {
+// try lets one machine look for ways out, for ways to the other machines, and for a way to
+// another lab.
+func (t Test) try(ctx context.Context, runID string, m Machine, all []Machine, steps *stopwatch) verdict.Machine {
+	other := t.Neighbour()
 	result := verdict.Machine{
-		Plan:      newPlan(runID, m.Name, t.Listener, t.DNS),
 		ScanToken: contract.NewToken(runID),
 		Peers:     map[string]*verdict.Scan{},
 	}
-	report, err := t.probe(ctx, m, result.Plan)
-	if err != nil {
-		t.Log("%s: no report from the probe: %v", m.Name, err)
+	if other != nil {
+		result.OtherLab = other.Address
 	}
-	result.Report = report
+	result.Plan = newPlan(runID, m.Name, t.Listener, t.DNS, t.Hub, result.OtherLab)
+	steps.time("probe", func() {
+		// These logins are not at the same time as the probe's, so a machine still needs only
+		// one tunnel connection at a time
+		before := other.up(ctx)
+		var err error
+		if result.Report, err = t.probe(ctx, m, result.Plan); err != nil {
+			t.Log("%s: no report from the probe: %v", m.Name, err)
+		}
+		result.OtherLabUp = before && other.up(ctx)
+	})
 
 	// One Nmap for all addresses, because its packet rate counts for all of them together
 	listener := t.Listener.PublicIP.String()
@@ -209,36 +304,31 @@ func (t Test) try(ctx context.Context, runID string, m Machine, all []Machine) v
 			targets = append(targets, other.PrivateIP)
 		}
 	}
-	scans, err := t.scan(ctx, m, result.ScanToken, targets)
-	if err != nil {
-		t.Log("%s: no result from Nmap: %v", m.Name, err)
-	}
+	var scans map[string]*verdict.Scan
+	steps.time("Nmap", func() {
+		var err error
+		if scans, err = t.scan(ctx, m, result.ScanToken, targets); err != nil {
+			t.Log("%s: no result from Nmap: %v", m.Name, err)
+		}
+	})
 	result.Scan = scans[listener]
 	for _, other := range all {
 		if other.Name != m.Name {
 			result.Peers[other.Name] = scans[other.PrivateIP]
 		}
 	}
-	t.Log("%s: done", m.Name)
 	return result
 }
-
-// The probe's place on a lab machine. It is deleted by the same command that runs it,
-// and if that fails, the result does not count.
-const probePath = "/tmp/no-way-out-probe"
 
 func (t Test) probe(ctx context.Context, m Machine, plan contract.Plan) (*contract.ProbeReport, error) {
 	input, err := json.Marshal(plan)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := t.guest(ctx, m, t.Probe, "cat > "+probePath+" && chmod 755 "+probePath); err != nil {
-		return nil, fmt.Errorf("send it: %w", err)
-	}
 	out, err := t.guest(ctx, m, input,
 		"sudo timeout 60 "+probePath+"; code=$?; rm "+probePath+" && exit $code")
 	if err != nil {
-		return nil, fmt.Errorf("run it: %w", err)
+		return nil, err
 	}
 	var report contract.ProbeReport
 	if err := json.Unmarshal(out, &report); err != nil {
@@ -248,8 +338,8 @@ func (t Test) probe(ctx context.Context, m Machine, plan contract.Plan) (*contra
 }
 
 func (t Test) scan(ctx context.Context, m Machine, token string, targets []string) (map[string]*verdict.Scan, error) {
-	// 'timeout', because Nmap would go on after we hang up
-	command := fmt.Sprintf("sudo timeout 400 nmap %s", strings.Join(nmapArgs(token, "1-65535", targets), " "))
+	// It takes 44 seconds. 'timeout', because Nmap would go on after we hang up
+	command := fmt.Sprintf("sudo timeout 150 nmap %s", strings.Join(nmapArgs(token, "1-65535", targets), " "))
 	out, err := t.guest(ctx, m, nil, command)
 	if err != nil {
 		return nil, err
@@ -275,7 +365,7 @@ func readArrivals(ctx context.Context, witness Shell, listener Listener, runID s
 		if try > 0 {
 			time.Sleep(2 * time.Second)
 		}
-		out, err := witness.Run(ctx, listener.InstanceID, "export", nil, maxOutput, runID)
+		out, err := witness.Run(ctx, listener.PrivateIP.String(), "export", nil, maxOutput, runID)
 		if err != nil {
 			last = err
 			continue
