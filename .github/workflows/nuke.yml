@@ -1,0 +1,81 @@
+# The emergency button: deletes all labs, image builds and base images of this project from
+# AWS, and then looks for leftovers. Started by hand only. docs/github.md explains it.
+name: nuke
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "This also deletes the base image, and no lab starts without one. Type: delete everything"
+        type: string
+        required: true
+
+# Never next to a lab run (lab.yml). If one is running, cancel it first.
+concurrency:
+  group: aws
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash # with pipefail, so that '| scripts/redact.sh' cannot hide a failure
+
+jobs:
+  nuke:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check the confirmation
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          [ "$CONFIRM" = "delete everything" ] || { echo "not confirmed, so nothing was deleted"; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Build range
+        run: scripts/tool.sh just build
+      - uses: ./.github/actions/aws-login
+        with:
+          role: range-operator
+          account-id: ${{ secrets.AWS_ACCOUNT_ID }}
+          state-bucket: ${{ secrets.STATE_BUCKET }}
+          data-bucket: ${{ secrets.DATA_BUCKET }}
+      - name: Delete everything
+        run: bin/range nuke yes 2>&1 | scripts/redact.sh
+
+  # A job of its own, because only range-read may read the baseline: the role that deletes
+  # must not be able to say what is normal
+  audit:
+    needs: nuke
+    # Also after a nuke that failed half way. Then it matters most.
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Build range
+        run: scripts/tool.sh just build
+      - uses: ./.github/actions/aws-login
+        with:
+          role: range-read
+          account-id: ${{ secrets.AWS_ACCOUNT_ID }}
+          state-bucket: ${{ secrets.STATE_BUCKET }}
+          data-bucket: ${{ secrets.DATA_BUCKET }}
+      - name: Look for leftovers
+        run: bin/range audit 2>&1 | scripts/redact.sh
