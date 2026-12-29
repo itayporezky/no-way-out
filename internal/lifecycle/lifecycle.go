@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/itayporezky/no-way-out/internal/lock"
 	"github.com/itayporezky/no-way-out/internal/sweep"
 )
 
@@ -21,6 +22,7 @@ const (
 	minApply   = 3 * time.Minute  // a build needs about one, and longer if many run at once
 	clearFor   = time.Minute      // until AWS surely shows that the last lab's route is dead
 	clearPause = 5 * time.Second
+	slotPause  = 5 * time.Second
 	sweepFor   = 10 * time.Minute
 	sweepPause = 15 * time.Second
 	stragglers = time.Minute // until AWS surely lists what was created last
@@ -58,6 +60,9 @@ type Steps interface {
 type Runner struct {
 	Steps Steps
 	Log   func(format string, args ...any)
+	// SlotUntil is how long Create waits for a slot if other labs have them all. Zero means
+	// not at all.
+	SlotUntil time.Time
 }
 
 // TofuLimit is how long an OpenTofu run may take from now on. It ends before the
@@ -114,6 +119,14 @@ func (r Runner) lock(ctx, work context.Context, lab Lab) (int, error) {
 		return 0, fmt.Errorf("stopped before taking a slot: %w", err)
 	}
 	slot, err := r.Steps.TakeLock(work, lab)
+	var full *lock.FullError
+	if errors.As(err, &full) && time.Now().Before(r.SlotUntil) {
+		r.Log("%v. Waiting for one until %s", err, clock(r.SlotUntil))
+	}
+	for errors.As(err, &full) && time.Now().Before(r.SlotUntil) && ctx.Err() == nil {
+		time.Sleep(slotPause)
+		slot, err = r.Steps.TakeLock(work, lab)
+	}
 	if err != nil {
 		return 0, err
 	}
