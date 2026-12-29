@@ -414,8 +414,15 @@ func TestMachineDoesNotAnswer(t *testing.T) {
 		}
 		return nil, broken
 	}
-	if err := w.d.Work(t.Context()); !errors.Is(err, ErrNoAnswer) || !errors.Is(err, broken) {
+	err := w.d.Work(t.Context())
+	if !errors.Is(err, ErrNoAnswer) || !errors.Is(err, broken) {
 		t.Errorf("got %v", err)
+	}
+	if end := w.d.Finish(err); end.Result != Failed || strings.Contains(end.Detail, "eice-") {
+		t.Errorf("got %+v", end)
+	}
+	if !strings.Contains(w.screen.String(), "eice-") {
+		t.Error("nobody can see why the machine does not answer")
 	}
 	if len(w.commands) != 5 {
 		t.Errorf("gave up after %d commands", len(w.commands))

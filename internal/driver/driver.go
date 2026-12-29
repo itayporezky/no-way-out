@@ -292,6 +292,10 @@ func (d *Driver) Finish(why error) End {
 	case errors.As(why, &end):
 	case errors.Is(why, context.Canceled):
 		end = End{Failed, "stopped from outside, for example with Ctrl-C"}
+	case errors.Is(why, ErrNoAnswer) || errors.Is(why, imports.ErrNoAnswer):
+		// Only the screen gets the reason. It can name things in our account
+		d.say("no connection", why.Error(), 3)
+		end = End{Failed, "a machine of the lab does not answer"}
 	default:
 		end = End{Failed, why.Error()}
 	}
