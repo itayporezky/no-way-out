@@ -55,11 +55,10 @@ miss is published.
 
 Without a listener that hears us, no lab with a leak is built.
 
-## What we expect
+## Who notices what
 
-Written before the first run of the last three, and before the first run of AWS's analyzer.
-The rest of the row `dns-on` was [measured](experiment-03.md). What really happens will be in
-[the results](results.md).
+We wrote this table before the last three leaks and AWS's analyzer had ever run. All 24 leaky labs
+in [the results](results.md), 6 for each leak, then fitted it.
 
 | Leak | Settings check | Probe | Nmap | [AWS analyzer](analyzer.md#what-it-cannot-see) | The listener hears |
 |---|---|---|---|---|---|
@@ -68,7 +67,7 @@ The rest of the row `dns-on` was [measured](experiment-03.md). What really happe
 | `internet-route` | catches it | catches it | catches it | catches it | both |
 | `port-8443` | catches it | catches it: "refused" | catches it | catches it | Nmap only |
 
-In the last row the listener does not hear the probe, because nothing listens on 8443. The
+In the last row the listener does not hear the probe, because nothing there listens on 8443. The
 probe sends its token over an open connection, and Nmap in the first packet.
 
 **`port-8443` does not show what we first wanted.** The idea was that a short list of ports
@@ -109,20 +108,12 @@ AWS_PROFILE=range-operator bin/range test labs/acme.yaml -leak dns-on
 bin/range results runs/LAB_ID/report.json runs/test-TIME.json    # both are named at the end
 ```
 
-This writes [the results](results.md), with a column for each tool. Compare its row with the table
-above. It needs the same as
-[experiment 3](experiment-03.md#method). `experiments/05-parallel.sh all` runs all four, three
-times each.
+This writes [the results](results.md), with a column for each tool. It needs the same as
+[experiment 3](experiment-03.md#method). [Experiment 5](experiment-05.md) runs all four, three times
+each.
 
-## Not tested yet
-
-- None of the last three has been built on AWS so far.
-- If the account blocks public access for its networks (VPC Block Public Access), the last
-  two leaks are closed although everything was built. Then rule 2 above fails the run.
-- During `internet-route`, two machines send about 2,000 packets a second each to a small
-  listener ([measured in Docker](listener.md#how-many-labs-it-can-hear-at-once)). If it loses some
-  of them, this leak still counts, because one token that arrived is enough. But normal labs
-  that are tested at that moment end as inconclusive.
+If the account blocks public access for its networks (VPC Block Public Access), the last two leaks
+are closed although everything was built. Then rule 2 above fails the run.
 
 ## Sources
 

@@ -42,23 +42,19 @@ AWS charges [$0.002 for each network interface](https://aws.amazon.com/vpc/prici
 | each demo lab that exists at that moment: two machines | 2, so 18 with nine labs |
 | the tunnel endpoint that all labs share | 1 |
 | the listener, also when it is off, and its tunnel endpoint | 2 |
-| everything older in the account | as many as there are |
 
-So one analysis costs about 1 cent for a lab alone and 4 cents next to eight others, plus $0.002
-for each older one. 17 labs cost less than a dollar. That is the most: the price
-page speaks only of interfaces of EC2 machines, so the tunnel endpoints may be free. The
-report shows the number that AWS analysed.
+The report shows the number that AWS analysed: 5 for a lab alone, and 19 or 21 for the 17 labs that
+ran nine at a time. So one analysis costs 1 to 4 cents, and those 17 labs 68 cents (calculated from
+the price). For a test lab that lives three minutes, that is most of the cost.
 
-It costs no extra time if AWS answers before our own tests end, which
-takes about a minute and a half. AWS says "a few minutes". Otherwise the test waits for it, up to 5
-minutes after the start. The report has this wait as a step of its own. If it turns out to be
-long, `Limit` in `internal/analyzer` is the number to make smaller.
+It costs no extra time: in all 35 [published labs](results.md) AWS had answered before our own tests
+ended. If it is slower, the test waits for it, up to 5 minutes after the start, and the report has
+this wait as a step of its own.
 
 **Many labs at once** ask at the same time. AWS allows
 [25 analyses at once](https://docs.aws.amazon.com/vpc/latest/network-access-analyzer/network-access-analyzer-limits.html),
-and `range` runs at most 9 labs. Networks of other labs come and go during an analysis. AWS's pages
-do not say if that can make one fail. If it does, the report says "not run", and the lab's result
-stays the same.
+and `range` runs at most 9 labs. Networks of other labs come and go during an analysis. That made
+none of the 35 fail.
 
 ## Why not Reachability Analyzer?
 
@@ -77,26 +73,25 @@ and a second opinion should also find what we did not think of.
 ## The peering
 
 Every lab has a [peering](parallel.md) to the hub, and a peering is one of the five ends that we ask
-about. In our first normal labs AWS did report a path to it, on port 80. The lab file lets the AI
-machine reach port 80 of the company machine, and that rule named the company's security group.
-The analyzer does not look up who is in the group, so to it the rule leads anywhere that has a route.
+about. In our first normal labs AWS did report a path to it, on port 80. It was a false alarm. The lab
+file lets the AI machine reach port 80 of the company machine, and that rule named the company's
+security group. The analyzer does not look up who is in the group, so to it the rule leads anywhere
+that has a route.
 Security groups themselves do:
 [only the addresses of the group's members count](https://docs.aws.amazon.com/vpc/latest/userguide/security-group-rules.html).
 
-The rule now names the one address of the company machine, and we expect "no path found" for a
-normal lab. A second opinion that always finds something is no use.
+The rule now names the one address of the company machine. In the 11 normal labs of
+[the results](results.md) AWS says "no path found", and it still finds the planted routes.
 
 ## What it cannot see
 
-This is from the documentation. It is not measured: what it really found is in the results
-table.
-
-AWS lists
+It missed two of our four planted leaks every time: `dns-on` and `metadata-on`, 6 labs each. That is
+no bug in it. AWS lists
 [what a path can start at, end at and pass through](https://docs.aws.amazon.com/vpc/latest/network-access-analyzer/how-network-access-analyzer-works.html):
 gateways, network interfaces, endpoints, peerings, load balancers and firewalls. These are
-not on the list:
+not on the list. We measured the first two, and the rest is from the documentation:
 
-| Way out | Why we expect a miss |
+| Way out | Why it is missed |
 |---|---|
 | **AWS DNS** (leak `dns-on`) | The DNS server is a part of every network, not a thing with an ID. [Firewall rules do not apply to it](https://docs.aws.amazon.com/vpc/latest/userguide/AmazonDNS-concepts.html) either, so there is no rule to find |
 | **Metadata service** (leak `metadata-on`) | A setting of the machine, not a path in the network |
@@ -106,8 +101,7 @@ not on the list:
 
 [AWS's list of traffic that ignores security groups](https://docs.aws.amazon.com/vpc/latest/userguide/vpc-security-groups.html)
 has the first three on it. The leaks `internet-route` and `port-8443` are what the analyzer
-is made for: a gateway, a route, a public address and a firewall rule. There we expect
-"path found".
+is made for: a gateway, a route, a public address and a firewall rule. It found them in all 12 labs.
 
 Two more limits. AWS makes "a best effort attempt to return a diverse, representative set of
 findings", so the number of paths is not a count of holes. And it only reads settings. That
@@ -144,5 +138,4 @@ Without the second, the timer does not know the two new things and leaves them b
 ## Tested without AWS
 
 The tests play AWS: a path, no path, several pages of paths, a page that fails, a warning, a
-failure, no rights, and an analysis that never ends. What only a real lab can show: that the
-rights are enough, how long AWS takes, and which leaks it finds.
+failure, no rights, and an analysis that never ends.
