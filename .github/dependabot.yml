@@ -29,5 +29,10 @@ updates:
     directory: /test/docker
     schedule: { interval: monthly }
     cooldown: { default-days: 14 }
+    # Lab machines run Ubuntu 24.04 (images/build.sh), and these images stand in for them. So
+    # only newer builds of 24.04, also because no check on GitHub runs the Docker tests.
+    ignore:
+      - dependency-name: ubuntu
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:
       images: { patterns: ["*"] }
