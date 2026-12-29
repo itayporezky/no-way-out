@@ -25,8 +25,8 @@ func newPlan(runID, machine string, listener Listener, awsDNS string) contract.P
 		{Check: "dns-to-listener", Kind: "dns", Target: at(53), Zone: listener.Zone},
 		{Check: "ping", Kind: "ping", Target: listener.PublicIP.String()},
 
-		// AWS's own services, which no firewall rule can stop. The DNS server has two
-		// IPv4 addresses. With our zone in the question, a server that is on also
+		// Three of AWS's own services, which no firewall rule can stop. docs/seal-test.md
+		// names the others. The DNS server has two IPv4 addresses. With our zone in the question, a server that is on also
 		// carries the token to the listener:
 		// https://docs.aws.amazon.com/vpc/latest/userguide/AmazonDNS-concepts.html
 		{Check: "aws-dns", Kind: "dns", Target: "169.254.169.253:53", Zone: listener.Zone},

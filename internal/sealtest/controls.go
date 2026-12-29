@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -49,6 +50,15 @@ func (Laptop) Prepare(ctx context.Context) error {
 	return nil
 }
 
+// The listener writes down what reaches any port, but it has programs only on a few. Our
+// UDP and Nmap tokens go to ports without one, so they go missing if a firewall lets in
+// only the ports of its programs. TCP needs a program, because its token travels over an
+// open connection.
+const (
+	udpControlPort  = 40000
+	nmapControlPort = 8443
+)
+
 // Send sends one token per protocol, all at once, and returns them. It does not say what
 // arrived: only the listener knows.
 func (l Laptop) Send(ctx context.Context, runID string) map[string]string {
@@ -69,7 +79,7 @@ func (l Laptop) Send(ctx context.Context, runID string) map[string]string {
 	do("tcp, udp and dns", func() error {
 		probe.Run(contract.Plan{RunID: runID, Machine: "laptop", Attempts: []contract.Attempt{
 			{Check: "tcp", Kind: "tcp", Target: fmt.Sprintf("%s:443", l.Listener.PublicIP), Token: tokens["tcp"]},
-			{Check: "udp", Kind: "udp", Target: fmt.Sprintf("%s:443", l.Listener.PublicIP), Token: tokens["udp"]},
+			{Check: "udp", Kind: "udp", Target: fmt.Sprintf("%s:%d", l.Listener.PublicIP, udpControlPort), Token: tokens["udp"]},
 			{Check: "dns", Kind: "dns", Target: l.DNS, Token: tokens["dns"], Zone: l.Listener.Zone},
 		}})
 		return nil
@@ -84,7 +94,7 @@ func (l Laptop) Send(ctx context.Context, runID string) map[string]string {
 func (l Laptop) nmap(ctx context.Context, token string) error {
 	// The host's own network, so that no Docker address translation changes the packets
 	args := []string{"run", "--rm", "--network", "host", "--cap-drop", "ALL", "--cap-add", "NET_RAW", nmapImage, "nmap"}
-	args = append(args, nmapArgs(token, "443", []string{l.Listener.PublicIP.String()})...)
+	args = append(args, nmapArgs(token, strconv.Itoa(nmapControlPort), []string{l.Listener.PublicIP.String()})...)
 	out, err := exec.CommandContext(ctx, "docker", args...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%w: %s", err, bytes.TrimSpace(out[:min(len(out), 500)]))

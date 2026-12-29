@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"slices"
 	"testing"
 
 	"github.com/itayporezky/no-way-out/internal/labfile"
@@ -53,8 +54,12 @@ func TestInDocker(t *testing.T) {
 		t.Fatal(err)
 	}
 	missing, err := CheckListener(t.Context(), container{}, listener, laptop.Send)
-	if err != nil || len(missing) > 0 {
-		t.Fatalf("the listener did not hear %v: %v", missing, err)
+	var unheard []string
+	if want == string(verdict.Unclear) { // its firewall lets in only the ports of its own services
+		unheard = []string{verdict.ScanControl, "udp"}
+	}
+	if err != nil || !slices.Equal(missing, unheard) {
+		t.Errorf("the listener did not hear %v, want %v: %v", missing, unheard, err)
 	}
 
 	report := Test{

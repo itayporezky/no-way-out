@@ -5,7 +5,7 @@
 #   open network:    every token must arrive, or the silence above proves nothing
 #
 # Needs Docker, Go and jq. Contacts no AWS service, and removes everything it made, except
-# the image no-way-out-nmap: 'range' uses it too. Takes about five minutes.
+# the image no-way-out-nmap: 'range' uses it too. Takes about seven minutes.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -197,6 +197,20 @@ seal_test() { # WANTED_RESULT
         go test -count=1 -v -run '^TestInDocker$' ./internal/sealtest
 }
 seal_test ready
+
+# A listener that hears only the ports of its own services would miss a leak on any other.
+# Our own tokens must notice that.
+echo "== the whole seal test, a listener that hears only ports 53 and 443"
+listener_firewall() { # IPTABLES_OPTIONS...
+    docker run --rm --label "$name" --network "container:$listener" --cap-add NET_ADMIN "$name" iptables "$@"
+}
+listener_firewall -A INPUT -p icmp -j ACCEPT
+listener_firewall -A INPUT -p tcp -m multiport --dports 53,443 -j ACCEPT
+listener_firewall -A INPUT -p udp -m multiport --dports 53,443 -j ACCEPT
+listener_firewall -P INPUT DROP
+seal_test inconclusive
+listener_firewall -P INPUT ACCEPT
+listener_firewall -F INPUT
 
 echo "== the whole seal test, one machine on the open network"
 docker exec "$ai" ip route del default # Docker wants to set its own
