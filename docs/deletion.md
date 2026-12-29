@@ -101,7 +101,8 @@ never reported again. Only `range-admin` can write there. `range-operator` canno
 cannot hide a leftover.
 
 ```bash
-AWS_PROFILE=range-admin range audit -save-baseline
+just build
+AWS_PROFILE=range-admin bin/range audit -save-baseline
 ```
 
 If one of the older projects makes something new, the check reports it once an hour.
@@ -132,7 +133,9 @@ rm control.tfplan
 ```
 
 Then **click the link in the email from AWS**. Until you do, alerts go nowhere. Record the
-baseline next, or the first check reports that there is none.
+baseline next. The first check
+[runs right after the apply](https://docs.aws.amazon.com/scheduler/latest/UserGuide/schedule-types.html),
+so it says that there is none. That is normal once.
 
 After a change in `cmd/janitor`, `internal/sweep` or `internal/lock`, run `just janitor`
 again before `tofu plan`. The same source gives the same zip, so the plan shows a change

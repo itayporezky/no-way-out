@@ -52,15 +52,16 @@ Things without our tags cannot be deleted by tag, so the audit must at least rep
 them. Our own roles cannot make one, so this uses `range-admin`. DHCP options are only
 a saved setting: they are attached to nothing and do nothing.
 
-First see that the hourly check runs by itself. An hour after `terraform/control` was
-applied, and before you start the check by hand, its log must have a line with
-"findings":
+See that the hourly check runs by itself. More than 65 minutes after you applied
+`terraform/control` or last started the check by hand, its log must have a line with
+"findings". So this can wait until the kill cases are done:
 
 ```bash
 aws logs tail /aws/lambda/no-way-out-janitor --since 65m --profile range-read | grep findings
 ```
 
-Then make the leftover, and let both the laptop and the real Lambda find it:
+Make the leftover while no kill case runs, because they need a clean account. Let both
+the laptop and the real Lambda find it:
 
 ```bash
 leftover=$(AWS_PROFILE=range-admin aws ec2 create-dhcp-options \
