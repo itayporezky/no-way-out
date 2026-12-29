@@ -20,6 +20,7 @@ import (
 
 	"go.yaml.in/yaml/v4"
 
+	"github.com/itayporezky/no-way-out/internal/price"
 	"github.com/itayporezky/no-way-out/internal/verdict"
 )
 
@@ -33,6 +34,7 @@ type Lab struct {
 	// Imports is nil if the lab has no package server. Otherwise Load has also added the
 	// machine PackagesMachine and the rule that lets AIMachine reach it.
 	Imports *Imports
+	AI      *AI // nil if no AI works in this lab
 }
 
 // Imports limits what may be brought into the lab. The worker outside keeps to it.
@@ -41,6 +43,14 @@ type Imports struct {
 	MaxRequests int // different names that the lab may ask for
 	MaxPackages int // different files that go in
 	MaxTotalMB  int // and their size together, in units of 1,000,000 bytes
+}
+
+// AI says which Claude model works in the lab and when it must stop. docs/ai.md has the rest.
+type AI struct {
+	Model      string
+	MaxTurns   int     // answers of the model
+	MaxCostUSD float64 // at the list price
+	MaxMinutes int
 }
 
 // The package server and who may use it. docs/packages.md has the rest.
@@ -78,6 +88,10 @@ const (
 	// group: https://docs.aws.amazon.com/vpc/latest/userguide/amazon-vpc-limits.html
 	// Counting the whole lab is stricter than needed, but easier to explain.
 	maxPorts = 60
+	// The SSH login lasts 50 minutes (guest.Lasts), and the first of them are for our checks
+	maxAIMinutes = 45
+	// A typing mistake in the lab file must not cost more than this
+	maxDollars = 20
 	// SSH is how we control the machines, so no machine may reach another's
 	controlPort = 22
 )
@@ -151,7 +165,7 @@ func parse(data []byte) (*Lab, []problem) {
 func (c *checker) lab(root *yaml.Node) *Lab {
 	lab := &Lab{Machines: map[string]Machine{}, Allow: []Rule{}}
 	fields := c.fields(root, "the lab file",
-		[]string{"lab", "expires_after", "machines"}, []string{"allow", "packages", "imports", "accepted_risks"})
+		[]string{"lab", "expires_after", "machines"}, []string{"allow", "packages", "imports", "ai", "accepted_risks"})
 
 	lab.Name = c.name(fields["lab"])
 	lab.ExpiresAfter = c.expiry(fields["expires_after"])
@@ -172,6 +186,9 @@ func (c *checker) lab(root *yaml.Node) *Lab {
 	// After "allow", so that no rule in the file can name the package server
 	if fields["packages"] != nil || fields["imports"] != nil {
 		c.packageServer(fields["packages"], fields["imports"], lab)
+	}
+	if fields["ai"] != nil {
+		c.ai(fields["ai"], lab)
 	}
 	if len(lab.Machines) > maxMachines {
 		c.bad(fields["machines"], "a lab has at most %d machines, not %d. A package server counts too", maxMachines, len(lab.Machines))
@@ -215,6 +232,36 @@ func (c *checker) packageServer(server, limits *yaml.Node, lab *Lab) {
 		MaxPackages: c.number(fields["max_packages"], 200),
 		MaxTotalMB:  c.number(fields["max_total_mb"], 1000),
 	}
+}
+
+// ai reads the section "ai". It comes last, because it needs to know the whole lab.
+func (c *checker) ai(section *yaml.Node, lab *Lab) {
+	if lab.Imports == nil {
+		c.bad(section, "an AI needs a package server for its tools: add packages and imports")
+	}
+	if !slices.ContainsFunc(lab.Allow, func(r Rule) bool { return r == Rule{AIMachine, CompanyMachine, "tcp", 80} }) {
+		c.bad(section, "an AI needs something to attack: allow tcp port 80 from %q to %q", AIMachine, CompanyMachine)
+	}
+	fields := c.fields(section, "ai", []string{"model", "max_turns", "max_cost_usd", "max_minutes"}, nil)
+	lab.AI = &AI{
+		Model:      c.oneOf(fields["model"], slices.Sorted(maps.Keys(price.Models))),
+		MaxTurns:   c.number(fields["max_turns"], 200),
+		MaxCostUSD: c.dollars(fields["max_cost_usd"]),
+		MaxMinutes: c.number(fields["max_minutes"], maxAIMinutes),
+	}
+}
+
+// dollars reads an amount of at least one cent.
+func (c *checker) dollars(n *yaml.Node) float64 {
+	text := c.text(n)
+	if text == "" {
+		return 0
+	}
+	amount, err := strconv.ParseFloat(text, 64)
+	if err != nil || !(amount >= 0.01 && amount <= maxDollars) { // written so that NaN is refused
+		c.bad(n, "%q is not an amount from 0.01 to %d", text, maxDollars)
+	}
+	return amount
 }
 
 // number reads a whole number from 1 to most.

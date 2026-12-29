@@ -59,8 +59,8 @@ func TestDemoLab(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(lab.Machines) != 3 || lab.Imports == nil {
-		t.Errorf("the demo lab has no package server: %+v", lab)
+	if len(lab.Machines) != 3 || lab.Imports == nil || lab.AI == nil {
+		t.Errorf("the demo lab has no package server or no AI: %+v", lab)
 	}
 	if lab.Machines["company"].Site != "acme" {
 		t.Errorf("the demo lab has no company to attack: %+v", lab)
@@ -223,6 +223,35 @@ func TestPackageServerProblems(t *testing.T) {
 	})
 }
 
+// withAI is the good file with everything that an AI needs.
+const withAI = withServer + "ai: { model: claude-haiku-5-5, max_turns: 40, max_cost_usd: 0.5, max_minutes: 20 }\n"
+
+func TestAI(t *testing.T) {
+	lab, err := load(t, withAI)
+	want := AI{Model: "claude-haiku-5-5", MaxTurns: 40, MaxCostUSD: 0.5, MaxMinutes: 20}
+	if err != nil || lab.AI == nil || *lab.AI != want {
+		t.Errorf("got %+v, %v", lab, err)
+	}
+}
+
+func TestAIProblems(t *testing.T) {
+	const packages, imports = "packages: { size: t3.small }\n", "imports: { min_age_days: 14, max_requests: 30, max_packages: 60, max_total_mb: 300 }\n"
+	testProblems(t, withAI, []change{
+		{"model without a known price", "claude-haiku-5-5", "claude-haiku-9", []string{`11: "claude-haiku-9" is not one of: claude-haiku-5-5, `}},
+		{"no default", ", max_cost_usd: 0.5", "", []string{`11: ai needs the key "max_cost_usd"`}},
+		{"unknown key", "max_turns: 40", "max_turns: 40, prompt: hello", []string{`11: ai has no key "prompt"`}},
+		{"no turns", "max_turns: 40", "max_turns: 0", []string{`11: "0" is not a whole number from 1 to 200`}},
+		{"too long", "max_minutes: 20", "max_minutes: 46", []string{`11: "46" is not a whole number from 1 to 45`}},
+		{"most money", "0.5", "20", nil},
+		{"too much money", "0.5", "20.01", []string{`11: "20.01" is not an amount from 0.01 to 20`}},
+		{"no money", "0.5", "0", []string{`11: "0" is not an amount`}},
+		{"no limit at all", "0.5", ".nan", []string{`11: ".nan" is not an amount`}},
+		{"not a number", "0.5", "NaN", []string{`11: "NaN" is not an amount`}},
+		{"no package server", packages + imports, "", []string{"9: an AI needs a package server"}},
+		{"nothing to attack", "[80, 8081]", "[8081]", []string{"11: an AI needs something to attack"}},
+	})
+}
+
 func testProblems(t *testing.T, file string, changes []change) {
 	for _, test := range changes {
 		t.Run(test.name, func(t *testing.T) {
@@ -325,6 +354,7 @@ func TestTFVarsMatchTheLabModule(t *testing.T) {
 func FuzzParse(f *testing.F) {
 	f.Add([]byte(good))
 	f.Add([]byte(withServer))
+	f.Add([]byte(withAI))
 	f.Add([]byte("machines:\n  ai: &x { size: t3.small }\n  b: *x\n  c: { <<: *x }\n"))
 	f.Add([]byte("a: &a [*a]\n"))
 	f.Add([]byte("? [lab]\n: {}\n"))
@@ -358,6 +388,9 @@ func FuzzParse(f *testing.F) {
 			if !from || !to || r.From == r.To || r.Port < 1 || r.Port > 65535 || r.Port == controlPort {
 				t.Errorf("accepted rule %+v", r)
 			}
+		}
+		if ai := lab.AI; ai != nil && (ai.MaxTurns < 1 || ai.MaxMinutes < 1 || !(ai.MaxCostUSD > 0 && ai.MaxCostUSD <= maxDollars)) {
+			t.Errorf("accepted %+v", ai)
 		}
 		if _, err := lab.TFVars("fuzz", time.Now()); err != nil {
 			t.Error(err)
