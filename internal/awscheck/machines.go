@@ -115,9 +115,14 @@ func (c *checker) checkIdentity(s *setting, instances []types.Instance, interfac
 		func(p *ec2.DescribeSubnetsOutput) []types.Subnet { return p.Subnets })
 	if err != nil {
 		s.unknown("subnets", err)
+		return
+	}
+	subnets = slices.DeleteFunc(subnets, func(n types.Subnet) bool { return !c.ours(n.VpcId) })
+	if len(subnets) == 0 {
+		s.unclear("AWS shows no subnet of the lab")
 	}
 	for _, n := range subnets {
-		if c.ours(n.VpcId) && aws.ToBool(n.MapPublicIpOnLaunch) {
+		if aws.ToBool(n.MapPublicIpOnLaunch) {
 			s.wrong("%s gives new machines a public address", aws.ToString(n.SubnetId))
 		}
 	}

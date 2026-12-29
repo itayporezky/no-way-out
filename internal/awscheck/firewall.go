@@ -119,6 +119,7 @@ func ruleText(r types.SecurityGroupRule, short map[string]string) string {
 // of the lab or the tunnel endpoint, with exactly the groups it should have.
 func checkMembers(s *setting, short map[string]string, machines []Machine, interfaces []types.NetworkInterface, tunnel []types.Ec2InstanceConnectEndpoint) {
 	want := map[string][]string{} // interface or machine ID to its groups
+	var tunnelCards []string
 	if len(tunnel) != 1 {
 		s.wrong("the network has %d tunnel endpoints, not 1", len(tunnel))
 	}
@@ -132,6 +133,7 @@ func checkMembers(s *setting, short map[string]string, machines []Machine, inter
 		}
 		for _, n := range e.NetworkInterfaceIds {
 			want[n] = []string{endpointGroup}
+			tunnelCards = append(tunnelCards, n)
 		}
 	}
 	for _, m := range machines {
@@ -159,6 +161,11 @@ func checkMembers(s *setting, short map[string]string, machines []Machine, inter
 		// Off means that a machine may pass on traffic of others, as a router does
 		if owner != id && !aws.ToBool(n.SourceDestCheck) {
 			s.wrong("%s may pass on traffic of other machines", id)
+		}
+	}
+	for _, id := range tunnelCards {
+		if seen[id] == 0 {
+			s.unclear("AWS does not show %s of the tunnel endpoint", id)
 		}
 	}
 	for _, m := range machines {

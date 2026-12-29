@@ -428,7 +428,7 @@ func TestNoAnswerIsInconclusive(t *testing.T) {
 
 // Answers that are there, but do not say what we need to know
 func TestUnclearAnswers(t *testing.T) {
-	const ai = 3
+	const ai, tunnelCard = 3, 1 // positions in cleanLab
 	for _, test := range []struct {
 		name, setting string
 		change        func(*fake)
@@ -447,6 +447,10 @@ func TestUnclearAnswers(t *testing.T) {
 		{"tunnel endpoint not ready", verdict.FirewallAsAsked, func(f *fake) {
 			f.tunnels[1].State = types.Ec2InstanceConnectEndpointStateCreateInProgress
 		}},
+		{"interface of the tunnel endpoint not shown", verdict.FirewallAsAsked, func(f *fake) {
+			f.interfaces = slices.Delete(f.interfaces, tunnelCard, tunnelCard+1)
+		}},
+		{"subnet not shown", verdict.NoIdentity, func(f *fake) { f.subnets = f.subnets[:1] }},
 		{"DHCP options not shown", DHCPHarmless, func(f *fake) { f.dhcp = f.dhcp[:1] }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
