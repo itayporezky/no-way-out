@@ -45,6 +45,9 @@ type API struct {
 func Connect(envFile string) (*API, error) {
 	base := strings.TrimSuffix(os.Getenv("OPENAI_BASE_URL"), "/")
 	if base != "" && base != openRouter {
+		if err := os.Unsetenv(keyName); err != nil { // readKey does it in the other case
+			return nil, err
+		}
 		return newAPI(base, "", http.DefaultClient), nil
 	}
 	key, err := readKey(envFile)

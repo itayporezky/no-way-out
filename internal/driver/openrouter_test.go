@@ -77,6 +77,9 @@ func TestConnect(t *testing.T) {
 	if err != nil || !api.StandIn {
 		t.Fatalf("got %+v, %v", api, err)
 	}
+	if _, there := os.LookupEnv(keyName); there {
+		t.Error("with a stand-in, every program that we start would inherit the key")
+	}
 	w := newWorld(t)
 	w.d.API = api
 	if w.d.Model, err = api.Model(t.Context(), "maker/model-1"); err != nil {
