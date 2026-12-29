@@ -32,10 +32,10 @@ resource "aws_instance" "machine" {
   for_each = var.machines
 
   ami           = data.aws_ami.machine[each.value.image].id
-  instance_type = "t3.small"
+  instance_type = each.value.size
 
   subnet_id                   = aws_subnet.lab.id
-  vpc_security_group_ids      = [aws_security_group.machines.id]
+  vpc_security_group_ids      = [aws_security_group.machines.id, aws_security_group.machine[each.key].id]
   associate_public_ip_address = false
 
   # A machine that powers itself off is deleted, not kept and paid for

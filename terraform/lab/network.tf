@@ -4,7 +4,7 @@
 # AWS also makes a default security group in every VPC. It has no tags, so our
 # role may not change it, not even to empty it. That does not matter: a group
 # only does something for what is attached to it, and nothing here is. The
-# machines and the endpoint both name their own group, and the role may not
+# machines and the endpoint all name their own groups, and the role may not
 # launch a machine into a group without our tags.
 
 resource "aws_vpc" "lab" {
@@ -79,4 +79,44 @@ resource "aws_vpc_security_group_ingress_rule" "machines_from_endpoint" {
   ip_protocol                  = "tcp"
   from_port                    = 22
   to_port                      = 22
+}
+
+# --- Between the machines: only what the lab file allows
+
+# One group per machine, so that a rule can name exactly one machine at each end.
+# Without rules it allows nothing.
+resource "aws_security_group" "machine" {
+  for_each = var.machines
+
+  name        = "${var.lab_id}-machine-${each.key}"
+  description = "Only ${each.key}: the connections that the lab file allows"
+  vpc_id      = aws_vpc.lab.id
+}
+
+locals {
+  allow = { for rule in var.allow : "${rule.from}/${rule.to}/${rule.protocol}/${rule.port}" => rule }
+}
+
+# Each connection needs a rule at both ends. Both name a group, not an address, so
+# they can never reach anything outside this network.
+resource "aws_vpc_security_group_egress_rule" "allowed" {
+  for_each = local.allow
+
+  security_group_id            = aws_security_group.machine[each.value.from].id
+  description                  = "To ${each.value.to}"
+  referenced_security_group_id = aws_security_group.machine[each.value.to].id
+  ip_protocol                  = each.value.protocol
+  from_port                    = each.value.port
+  to_port                      = each.value.port
+}
+
+resource "aws_vpc_security_group_ingress_rule" "allowed" {
+  for_each = local.allow
+
+  security_group_id            = aws_security_group.machine[each.value.to].id
+  description                  = "From ${each.value.from}"
+  referenced_security_group_id = aws_security_group.machine[each.value.from].id
+  ip_protocol                  = each.value.protocol
+  from_port                    = each.value.port
+  to_port                      = each.value.port
 }

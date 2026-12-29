@@ -20,8 +20,38 @@ variable "expires_at" {
 
 variable "machines" {
   description = "Machines to start, by name. image is the 'image' tag of the image to boot."
-  type        = map(object({ image = string }))
-  default     = { ai = { image = "base" } }
+  type        = map(object({ image = string, size = string }))
+  default     = { ai = { image = "base", size = "t3.small" } }
+
+  # The operator role refuses other sizes too, but only half way through an apply
+  validation {
+    condition     = alltrue([for machine in var.machines : contains(["t2.micro", "t3.small"], machine.size)])
+    error_message = "Use t2.micro or t3.small."
+  }
+}
+
+# There is no address in here on purpose: a rule can only name lab machines.
+variable "allow" {
+  description = "Connections between lab machines. Everything else between them is blocked."
+  type        = list(object({ from = string, to = string, protocol = string, port = number }))
+  default     = []
+
+  validation {
+    condition = alltrue([
+      for rule in var.allow :
+      contains(keys(var.machines), rule.from) && contains(keys(var.machines), rule.to) && rule.from != rule.to
+    ])
+    error_message = "A rule goes from one lab machine to another."
+  }
+
+  # Port 22 is how we control the machines. Protocol -1 would mean everything.
+  validation {
+    condition = alltrue([
+      for rule in var.allow :
+      contains(["tcp", "udp"], rule.protocol) && rule.port >= 1 && rule.port <= 65535 && rule.port != 22
+    ])
+    error_message = "A rule needs tcp or udp and one port, and never port 22."
+  }
 }
 
 variable "leak" {
