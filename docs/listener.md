@@ -73,6 +73,9 @@ change that record each time, by hand. Forgetting it would look like a broken li
 You need the [base image](images.md), the SSH key from `just ssh-ca`, and a name below a
 domain you own.
 
+If the [control layer](deletion.md#setup) is older than the listener, run `just janitor` and
+apply it again first. Otherwise its hourly check does not know this layer and reports it.
+
 ```bash
 aws sts get-caller-identity --profile range-admin-mfa
 export AWS_PROFILE=range-admin
@@ -126,6 +129,9 @@ dig +short anything.leak.example.com
 AWS_PROFILE=range-operator just listener-on      # waits until it answers
 AWS_PROFILE=range-operator just listener-off
 ```
+
+`bin/range check-listener` tests more: TCP, UDP, ping, Nmap, and DNS through a public
+resolver. So it also shows if the two DNS records work ([the seal test](seal-test.md)).
 
 The program starts by itself with the machine and keeps what it heard before.
 It switches itself off 8 hours after the start. Switch it off and on for another 8.
