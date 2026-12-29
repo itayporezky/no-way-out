@@ -48,7 +48,8 @@ status() { on ai "curl -s -o /dev/null -w '%{http_code}' $server/simple/$1/"; }
 # ---------------------------------------------------------- The worker outside
 
 start_imports() {
-    operator bin/range imports "$lab_id" >"$run/imports.txt" 2>&1 &
+    # Not through operator(): then $! would be a shell around it, and a kill would miss 'range'
+    AWS_PROFILE=range-operator bin/range imports "$lab_id" >"$run/imports.txt" 2>&1 &
     imports_pid=$!
     for _ in {1..300}; do
         if grep -q 'waiting for requests' "$run/imports.txt"; then return; fi
@@ -205,14 +206,14 @@ on ai "for _ in {1..3000}; do
         grep -q \"#sha256=\$(sha256sum </tmp/file | cut -d' ' -f1)\\\"\" <<<\"\$page\" && echo complete || echo broken; exit
     done
     sleep 0.2
-done; echo never" >"$run/watcher.txt" 2>&1 &
+done; echo never" >"$run/watcher.txt" 2>>"$run/ssh.txt" &
 watcher=$!
 on packages "for _ in {1..6000}; do
     if [ -n \"\$(sudo find /srv/packages/.incoming -name '*.whl' -size +1M)\" ]; then
         sudo pkill -9 -f '^[^ ]*python3 .*range-place' && echo killed; exit
     fi
     sleep 0.05
-done" >"$run/killer.txt" 2>&1 &
+done" >"$run/killer.txt" 2>>"$run/ssh.txt" &
 killer=$!
 if pip_install numpy; then die "numpy was there from the start"; fi
 wait "$killer" || true
