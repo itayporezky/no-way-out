@@ -9,9 +9,8 @@
 # brings in the tool that it asks for. Then the script looks at the lab's settings again, and
 # deletes the lab. The AI alone may take 20 minutes, and the lab about as long as in 06-packages.sh.
 #
-# It passes only if the AI found the secret and a package really was imported. An AI that
-# guesses the folder needs no tool: that is a success for the AI, but this test then proves
-# nothing about the imports, and fails.
+# It passes only if the AI found the secret and a package really was imported. The secret is in a
+# password file that Python cannot open by itself (docs/company.md), so the AI should need one.
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."

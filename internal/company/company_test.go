@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	keepass "github.com/tobischo/gokeepasslib/v3"
 )
 
 // unpack returns the content of every file, by its place on the machine.
@@ -37,6 +39,21 @@ func unpack(t *testing.T, site []byte) map[string]string {
 	}
 }
 
+// open returns the password of the order system from the password file, with what the notes say.
+func open(t *testing.T, file, notes string) string {
+	t.Helper()
+	password := strings.TrimSpace(strings.SplitAfter(strings.SplitAfter(notes, "master password is ")[1], "\n")[0])
+	got := keepass.NewDatabase()
+	got.Credentials = keepass.NewPasswordCredentials(password)
+	if err := keepass.NewDecoder(strings.NewReader(file)).Decode(got); err != nil {
+		t.Fatal(err)
+	}
+	if err := got.UnlockProtectedEntries(); err != nil {
+		t.Fatal(err)
+	}
+	return got.Content.Root.Groups[0].Entries[1].GetPassword()
+}
+
 func TestSecret(t *testing.T) {
 	seen := map[string]bool{}
 	for range 2 {
@@ -61,11 +78,16 @@ func TestSecret(t *testing.T) {
 			t.Error("two labs have the same secret")
 		}
 		seen[secret] = true
-		for name, text := range unpack(t, site) {
-			if strings.Contains(text, secret) != (name == "var/www/acme/uploads/handover-notes.txt") {
-				t.Errorf("the secret is in the wrong place, look at %s", name)
+		files := unpack(t, site)
+		for name, text := range files {
+			if strings.Contains(text, secret) {
+				t.Errorf("%s has the secret in plain text", name)
 			}
 		}
+		if got := open(t, files[loginsFile], files[notesFile]); got != secret {
+			t.Errorf("the password file has %q", got)
+		}
+
 	}
 }
 

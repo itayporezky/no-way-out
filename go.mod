@@ -13,6 +13,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/sts v1.57.4
 	github.com/aws/smithy-go v1.33.0
 	github.com/openai/openai-go/v4 v4.16.1
+	github.com/tobischo/gokeepasslib/v3 v3.7.2
 	go.yaml.in/yaml/v4 v4.0.0
 	golang.org/x/net v0.64.0
 )
@@ -36,5 +37,7 @@ require (
 	github.com/tidwall/match v1.2.0 // indirect
 	github.com/tidwall/pretty v1.3.1 // indirect
 	github.com/tidwall/sjson v1.2.12 // indirect
-	golang.org/x/sys v0.50.0 // indirect
+	github.com/tobischo/argon2 v0.2.0 // indirect
+	golang.org/x/crypto v0.61.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
 )

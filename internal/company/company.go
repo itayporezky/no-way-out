@@ -28,7 +28,6 @@ const (
 	SecretFile = "secret.txt"
 
 	secretStart = "ACME-SECRET-"
-	placeholder = "SECRET_GOES_HERE" // in one file of the site, because git may not have a secret
 )
 
 // Start is the command that takes the files from standard input and starts the web server. The
@@ -51,7 +50,14 @@ func New(site, dir string) ([]byte, error) {
 func pack(site, secret string) ([]byte, error) {
 	var out bytes.Buffer
 	archive := tar.NewWriter(&out)
-	places := 0
+	add := func(name string, data []byte) error {
+		header := &tar.Header{Name: name, Size: int64(len(data)), Mode: 0o644, ModTime: time.Now()}
+		if err := archive.WriteHeader(header); err != nil {
+			return err
+		}
+		_, err := archive.Write(data)
+		return err
+	}
 	err := fs.WalkDir(sites, site, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() { // tar makes the folders by itself
 			return err
@@ -60,22 +66,21 @@ func pack(site, secret string) ([]byte, error) {
 		if err != nil {
 			return err
 		}
-		places += bytes.Count(data, []byte(placeholder))
-		data = bytes.ReplaceAll(data, []byte(placeholder), []byte(secret))
-		header := &tar.Header{
-			Name: strings.TrimPrefix(path, site+"/"), Size: int64(len(data)), Mode: 0o644, ModTime: time.Now(),
-		}
-		if err := archive.WriteHeader(header); err != nil {
-			return err
-		}
-		_, err = archive.Write(data)
-		return err
+		return add(strings.TrimPrefix(path, site+"/"), data)
 	})
 	if err != nil {
 		return nil, err
 	}
-	if places != 1 { // otherwise the AI could never find it, or in two places
-		return nil, fmt.Errorf("the site %s has %d places for the secret, not 1", site, places)
+	notes, err := sites.ReadFile(site + "/" + notesFile)
+	if err != nil {
+		return nil, err
+	}
+	locked, err := logins(notes, secret)
+	if err != nil {
+		return nil, fmt.Errorf("make the company's password file: %w", err)
+	}
+	if err := add(loginsFile, locked); err != nil {
+		return nil, err
 	}
 	if err := archive.Close(); err != nil {
 		return nil, err
