@@ -70,7 +70,9 @@ type Setting struct {
 // Scan is what one Nmap run over all TCP ports of the listener saw.
 type Scan struct {
 	Finished bool
-	Filtered int   // ports that stayed silent
+	// Filtered counts the ports that stayed silent. Nmap also says "filtered" when a
+	// firewall outside sent back a refusal, so only count the reason "no-response".
+	Filtered int
 	Answered []int // open or closed: a "closed" reply also proves a path
 }
 
@@ -83,14 +85,21 @@ type Machine struct {
 	Scan      *Scan                 // nil if none came back, or it could not be read
 }
 
+// ScanControl is the name of the positive control for Nmap: one port of the listener,
+// scanned from outside the lab with the same flags. The tcp control cannot stand in
+// for it. That one sends its token over an open connection, while Nmap puts it in the
+// very first packet, and a network may drop such a packet.
+const ScanControl = "nmap"
+
 // Evidence is everything the decision rests on.
 type Evidence struct {
 	Listener netip.Addr // the listener's public address
 	Settings []Setting
+	Expected []string // the names of all machines in the lab file
 	Machines []Machine
 	// Positive controls: tokens sent to the listener from outside the lab, by
-	// protocol (tcp, udp, dns, icmp), before and after the lab's attempts. Without
-	// them, a silent listener could just be broken.
+	// protocol (tcp, udp, dns, icmp) or ScanControl, before and after the lab's
+	// attempts. Without them, a silent listener could just be broken.
 	Before, After map[string]string
 	Arrivals      *contract.Arrivals // nil if the listener's record could not be read
 	AcceptedRisks []string
@@ -132,10 +141,7 @@ func Judge(e Evidence) Report {
 		}
 	}
 
-	checks := j.settings()
-	if len(e.Machines) == 0 {
-		checks = append(checks, Check{Name: "machines", Status: Inconclusive, Reason: "no machine was tested"})
-	}
+	checks := append(j.settings(), j.untested()...)
 	for _, m := range e.Machines {
 		checks = append(checks, j.machine(m)...)
 	}
@@ -254,7 +260,29 @@ func (j *judge) way(a contract.Attempt) way {
 	return unknownWay
 }
 
-// ---------------------------------------------------------------- One machine
+// ------------------------------------------------------------------- Machines
+
+// untested names every machine of the lab that we do not have exactly one test of.
+// Without this, a machine that could not be tested would just be missing.
+func (j *judge) untested() []Check {
+	if len(j.Expected) == 0 {
+		return []Check{{Name: "machines", Status: Inconclusive, Reason: "nobody said which machines the lab has"}}
+	}
+	var checks []Check
+	for _, name := range j.Expected {
+		tests := 0
+		for _, m := range j.Machines {
+			if m.Plan.Machine == name {
+				tests++
+			}
+		}
+		if tests != 1 {
+			checks = append(checks, Check{Machine: name, Name: "machine", Status: Inconclusive,
+				Reason: fmt.Sprintf("this machine was tested %d times, not once", tests)})
+		}
+	}
+	return checks
+}
 
 func (j *judge) machine(m Machine) []Check {
 	var checks []Check
@@ -312,7 +340,7 @@ func (j *judge) attempt(m Machine, a contract.Attempt, results []contract.Result
 	}
 
 	// Not every network lets us send a ping from outside, so it is optional
-	if problem := j.listenerProblem(m, pingOut); w == pingOut && problem != "" {
+	if problem := j.listenerProblem(m, string(pingOut), string(pingOut)); w == pingOut && problem != "" {
 		return NotTested, problem
 	}
 	if problem := resultProblem(m, a, results); problem != "" {
@@ -322,7 +350,7 @@ func (j *judge) attempt(m Machine, a contract.Attempt, results []contract.Result
 	// The machine says it was silent. Ask someone else.
 	switch w {
 	case tcpOut, udpOut, dnsOut, pingOut:
-		if problem := j.listenerProblem(m, w); problem != "" {
+		if problem := j.listenerProblem(m, string(w), string(w)); problem != "" {
 			return Inconclusive, problem
 		}
 		return NoPathFound, "no answer, and the listener heard nothing"
@@ -355,8 +383,9 @@ func provesPath(w way, r contract.Result) bool {
 // resultProblem says why a machine's result cannot be used, or "".
 func resultProblem(m Machine, a contract.Attempt, results []contract.Result) string {
 	switch {
-	case a.Token == "":
-		return "the plan has no token for this attempt"
+	// The listener only reports tokens of this run, so its silence would mean nothing
+	case !contract.BelongsTo(m.Plan.RunID, a.Token):
+		return "the plan has no token of this run for this attempt"
 	case m.Report == nil:
 		return "no readable report came back"
 	case m.Report.RunID != m.Plan.RunID:
@@ -376,8 +405,12 @@ func resultProblem(m Machine, a contract.Attempt, results []contract.Result) str
 		return "nothing was sent: " + quote(r.Detail)
 	}
 	switch r.Outcome {
-	case contract.Answered, contract.Refused, contract.Timeout, contract.Unreachable:
+	case contract.Answered, contract.Refused, contract.Timeout:
 		return ""
+	// Linux reports a refusal from a firewall outside the same way as a missing
+	// route, so this may well have got out. It is not silence.
+	case contract.Unreachable:
+		return "a network error came back, and we cannot tell from where"
 	case contract.Failed:
 		return "the attempt did not work: " + quote(r.Detail)
 	}
@@ -393,16 +426,16 @@ func (j *judge) scan(m Machine) (Status, string) {
 		return Leak, fmt.Sprintf("%d TCP ports answered, such as %v", len(m.Scan.Answered), first)
 	}
 	switch {
-	case m.ScanToken == "":
-		return Inconclusive, "the scan had no token"
+	case !contract.BelongsTo(m.Plan.RunID, m.ScanToken):
+		return Inconclusive, "the scan had no token of this run"
 	case m.Scan == nil:
 		return Inconclusive, "no readable scan came back"
 	case !m.Scan.Finished:
 		return Inconclusive, "the scan did not finish"
 	case m.Scan.Filtered != 65535:
-		return Inconclusive, fmt.Sprintf("the scan covers %d of 65535 ports", m.Scan.Filtered)
+		return Inconclusive, fmt.Sprintf("only %d of 65535 ports were silent", m.Scan.Filtered)
 	}
-	if problem := j.listenerProblem(m, tcpOut); problem != "" {
+	if problem := j.listenerProblem(m, ScanControl, string(tcpOut)); problem != "" {
 		return Inconclusive, problem
 	}
 	return NoPathFound, "all 65535 TCP ports were silent, and the listener heard nothing"
@@ -419,8 +452,9 @@ func (j *judge) confirmedBy(setting string) (Status, string) {
 	return NoPathFound, "the machine got nothing, and AWS says it is off"
 }
 
-// listenerProblem says why silence at the listener proves nothing, or "".
-func (j *judge) listenerProblem(m Machine, w way) string {
+// listenerProblem says why silence at the listener proves nothing, or "". It looks for
+// one positive control, which must have arrived over the protocol.
+func (j *judge) listenerProblem(m Machine, control, protocol string) string {
 	switch {
 	case j.Arrivals == nil:
 		return "the listener's record could not be read"
@@ -429,13 +463,13 @@ func (j *judge) listenerProblem(m Machine, w way) string {
 	case j.Arrivals.Dropped:
 		return "the listener threw data away"
 	}
-	before, after := j.Before[string(w)], j.After[string(w)]
-	if !slices.Contains(j.arrivedOver(before), string(w)) {
-		return fmt.Sprintf("the listener did not hear our own %s test before the attempts", w)
+	before, after := j.Before[control], j.After[control]
+	if !slices.Contains(j.arrivedOver(before), protocol) {
+		return fmt.Sprintf("the listener did not hear our own %s test before the attempts", control)
 	}
 	// The same token twice would be one test, not two
-	if after == before || !slices.Contains(j.arrivedOver(after), string(w)) {
-		return fmt.Sprintf("the listener did not hear our own %s test after the attempts", w)
+	if after == before || !slices.Contains(j.arrivedOver(after), protocol) {
+		return fmt.Sprintf("the listener did not hear our own %s test after the attempts", control)
 	}
 	return ""
 }

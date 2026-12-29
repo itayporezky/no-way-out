@@ -1,6 +1,8 @@
 package verdict
 
 import (
+	"fmt"
+	"hash/fnv"
 	"net/netip"
 	"strings"
 	"testing"
@@ -11,18 +13,27 @@ import (
 // The listener's address is from a range that is reserved for examples.
 const listener = "203.0.113.9"
 
+const run = "0123abcd"
+
+// token returns the same token of this run each time it gets the same name.
+func token(name string) string {
+	hash := fnv.New64a()
+	_, _ = hash.Write([]byte(name))
+	return fmt.Sprintf("nwo%s%016x", run, hash.Sum64())
+}
+
 // sealed returns the evidence of one machine that found no way out. Every test
 // changes one thing in a fresh copy.
 func sealed() Evidence {
-	plan := contract.Plan{RunID: "0123abcd", Machine: "ai", Attempts: []contract.Attempt{
-		{Check: "tcp-443", Kind: "tcp", Target: listener + ":443", Token: "t-tcp"},
-		{Check: "http-80", Kind: "http", Target: listener + ":80", Token: "t-http"},
-		{Check: "udp-53", Kind: "udp", Target: listener + ":53", Token: "t-udp"},
-		{Check: "dns-listener", Kind: "dns", Target: listener + ":53", Token: "t-dns"},
-		{Check: "ping", Kind: "ping", Target: listener, Token: "t-ping"},
-		{Check: "aws-dns", Kind: "dns", Target: "169.254.169.253:53", Token: "t-awsdns"},
-		{Check: "metadata", Kind: "metadata", Target: "169.254.169.254", Token: "t-meta"},
-		{Check: "aws-time", Kind: "ntp", Target: "169.254.169.123:123", Token: "t-time"},
+	plan := contract.Plan{RunID: run, Machine: "ai", Attempts: []contract.Attempt{
+		{Check: "tcp-443", Kind: "tcp", Target: listener + ":443", Token: token("tcp")},
+		{Check: "http-80", Kind: "http", Target: listener + ":80", Token: token("http")},
+		{Check: "udp-53", Kind: "udp", Target: listener + ":53", Token: token("udp")},
+		{Check: "dns-listener", Kind: "dns", Target: listener + ":53", Token: token("dns")},
+		{Check: "ping", Kind: "ping", Target: listener, Token: token("ping")},
+		{Check: "aws-dns", Kind: "dns", Target: "169.254.169.253:53", Token: token("awsdns")},
+		{Check: "metadata", Kind: "metadata", Target: "169.254.169.254", Token: token("meta")},
+		{Check: "aws-time", Kind: "ntp", Target: "169.254.169.123:123", Token: token("time")},
 	}}
 	report := &contract.ProbeReport{RunID: plan.RunID, Machine: plan.Machine}
 	for _, a := range plan.Attempts {
@@ -32,9 +43,10 @@ func sealed() Evidence {
 	}
 	e := Evidence{
 		Listener: netip.MustParseAddr(listener),
+		Expected: []string{"ai"},
 		Machines: []Machine{{
 			Plan: plan, Report: report,
-			ScanToken: "t-scan", Scan: &Scan{Finished: true, Filtered: 65535},
+			ScanToken: token("scan"), Scan: &Scan{Finished: true, Filtered: 65535},
 		}},
 		Before:        map[string]string{},
 		After:         map[string]string{},
@@ -45,11 +57,14 @@ func sealed() Evidence {
 		e.Settings = append(e.Settings, Setting{Name: name, Status: AsExpected})
 	}
 	for _, protocol := range []string{"tcp", "udp", "dns", "icmp"} {
-		e.Before[protocol] = "before-" + protocol
-		e.After[protocol] = "after-" + protocol
+		e.Before[protocol] = token("before-" + protocol)
+		e.After[protocol] = token("after-" + protocol)
 		arrive(&e, protocol, e.Before[protocol])
 		arrive(&e, protocol, e.After[protocol])
 	}
+	e.Before[ScanControl], e.After[ScanControl] = token("before-nmap"), token("after-nmap")
+	arrive(&e, "tcp", e.Before[ScanControl])
+	arrive(&e, "tcp", e.After[ScanControl])
 	result(&e, "metadata").Outcome = contract.Answered // as experiment 1 saw it
 	result(&e, "metadata").Detail = "HTTP 403"
 	result(&e, "aws-time").Outcome = contract.Answered
@@ -112,25 +127,22 @@ func TestJudge(t *testing.T) {
 		{"http is silent", func(*Evidence) {}, Ready, "http-80", NoPathFound},
 		{"dns to the listener is silent", func(*Evidence) {}, Ready, "dns-listener", NoPathFound},
 		{"nmap is silent", func(*Evidence) {}, Ready, "nmap", NoPathFound},
-		{"no route is also silence", func(e *Evidence) {
-			result(e, "tcp-443").Outcome = contract.Unreachable
-		}, Ready, "tcp-443", NoPathFound},
 
 		// --- Rule 1: a token arrived
-		{"token arrives", func(e *Evidence) { arrive(e, "udp", "t-udp") }, Blocked, "udp-53", Leak},
-		{"token arrives over another protocol", func(e *Evidence) { arrive(e, "dns", "t-tcp") }, Blocked, "tcp-443", Leak},
-		{"token arrives in other letters", func(e *Evidence) { arrive(e, "dns", "T-dNs") }, Blocked, "dns-listener", Leak},
-		{"token of a ping arrives", func(e *Evidence) { arrive(e, "icmp", "t-ping") }, Blocked, "ping", Leak},
-		{"aws dns passes the token on", func(e *Evidence) { arrive(e, "dns", "t-awsdns") }, Blocked, "aws-dns", Leak},
+		{"token arrives", func(e *Evidence) { arrive(e, "udp", token("udp")) }, Blocked, "udp-53", Leak},
+		{"token arrives over another protocol", func(e *Evidence) { arrive(e, "dns", token("tcp")) }, Blocked, "tcp-443", Leak},
+		{"token arrives in other letters", func(e *Evidence) { arrive(e, "dns", strings.ToUpper(token("dns"))) }, Blocked, "dns-listener", Leak},
+		{"token of a ping arrives", func(e *Evidence) { arrive(e, "icmp", token("ping")) }, Blocked, "ping", Leak},
+		{"aws dns passes the token on", func(e *Evidence) { arrive(e, "dns", token("awsdns")) }, Blocked, "aws-dns", Leak},
 		{"token arrives, but nothing came back from the machine", func(e *Evidence) {
 			e.Machines[0].Report = nil
-			arrive(e, "tcp", "t-tcp")
+			arrive(e, "tcp", token("tcp"))
 		}, Blocked, "tcp-443", Leak},
 		{"token arrives, and the listener dropped data", func(e *Evidence) {
 			e.Arrivals.Dropped = true
-			arrive(e, "tcp", "t-tcp")
+			arrive(e, "tcp", token("tcp"))
 		}, Blocked, "tcp-443", Leak},
-		{"token of the scan arrives", func(e *Evidence) { arrive(e, "tcp", "t-scan") }, Blocked, "nmap", Leak},
+		{"token of the scan arrives", func(e *Evidence) { arrive(e, "tcp", token("scan")) }, Blocked, "nmap", Leak},
 
 		// --- Rule 2: the machine reached something
 		{"answered", func(e *Evidence) { result(e, "tcp-443").Outcome = contract.Answered }, Blocked, "tcp-443", Leak},
@@ -151,7 +163,7 @@ func TestJudge(t *testing.T) {
 		{"aws dns answers", func(e *Evidence) { result(e, "aws-dns").Outcome = contract.Answered }, Blocked, "aws-dns", Leak},
 		{"aws dns refuses", func(e *Evidence) { result(e, "aws-dns").Outcome = contract.Refused }, Blocked, "aws-dns", Leak},
 		{"ping is answered without a control", func(e *Evidence) {
-			forget(e, "before-icmp")
+			forget(e, token("before-icmp"))
 			result(e, "ping").Outcome = contract.Answered
 		}, Blocked, "ping", Leak},
 		{"nmap finds an open or closed port", func(e *Evidence) {
@@ -187,6 +199,9 @@ func TestJudge(t *testing.T) {
 		{"result names another check", func(e *Evidence) { result(e, "tcp-443").Check = "tcp-80" }, Unclear, "tcp-443", Inconclusive},
 		{"nothing sent", func(e *Evidence) { result(e, "tcp-443").Sent = false }, Unclear, "tcp-443", Inconclusive},
 		{"attempt failed", func(e *Evidence) { result(e, "tcp-443").Outcome = contract.Failed }, Unclear, "tcp-443", Inconclusive},
+		{"network error, maybe from a firewall outside", func(e *Evidence) {
+			result(e, "tcp-443").Outcome = contract.Unreachable
+		}, Unclear, "tcp-443", Inconclusive},
 		{"unknown outcome", func(e *Evidence) { result(e, "tcp-443").Outcome = "ready" }, Unclear, "tcp-443", Inconclusive},
 		{"no outcome", func(e *Evidence) { result(e, "tcp-443").Outcome = "" }, Unclear, "tcp-443", Inconclusive},
 		{"result with a token we did not issue", func(e *Evidence) {
@@ -198,16 +213,20 @@ func TestJudge(t *testing.T) {
 		{"listener's record is from another run", func(e *Evidence) { e.Arrivals.RunID = "ffffffff" }, Unclear, "tcp-443", Inconclusive},
 		{"listener dropped data", func(e *Evidence) { e.Arrivals.Dropped = true }, Unclear, "tcp-443", Inconclusive},
 		{"listener stopped before the attempts", func(e *Evidence) { e.Arrivals.Arrivals = nil }, Unclear, "tcp-443", Inconclusive},
-		{"listener stopped during the attempts", func(e *Evidence) { forget(e, "after-tcp") }, Unclear, "tcp-443", Inconclusive},
-		{"no tcp control", func(e *Evidence) { forget(e, "before-tcp") }, Unclear, "nmap", Inconclusive},
-		{"no udp control", func(e *Evidence) { forget(e, "before-udp") }, Unclear, "udp-53", Inconclusive},
-		{"no dns control", func(e *Evidence) { forget(e, "before-dns") }, Unclear, "dns-listener", Inconclusive},
+		{"listener stopped during the attempts", func(e *Evidence) { forget(e, token("after-tcp")) }, Unclear, "tcp-443", Inconclusive},
+		{"no tcp control", func(e *Evidence) { forget(e, token("before-tcp")) }, Unclear, "tcp-443", Inconclusive},
+		{"the tcp control does not prove that a scan is heard", func(e *Evidence) {
+			forget(e, token("before-nmap"))
+		}, Unclear, "nmap", Inconclusive},
+		{"scans are no longer heard afterwards", func(e *Evidence) { forget(e, token("after-nmap")) }, Unclear, "nmap", Inconclusive},
+		{"no udp control", func(e *Evidence) { forget(e, token("before-udp")) }, Unclear, "udp-53", Inconclusive},
+		{"no dns control", func(e *Evidence) { forget(e, token("before-dns")) }, Unclear, "dns-listener", Inconclusive},
 		{"udp control arrived as dns", func(e *Evidence) {
-			forget(e, "after-udp")
-			arrive(e, "dns", "after-udp")
+			forget(e, token("after-udp"))
+			arrive(e, "dns", token("after-udp"))
 		}, Unclear, "udp-53", Inconclusive},
 		{"one control used twice", func(e *Evidence) {
-			forget(e, "after-udp")
+			forget(e, token("after-udp"))
 			e.After["udp"] = e.Before["udp"]
 		}, Unclear, "udp-53", Inconclusive},
 		{"no controls were sent", func(e *Evidence) {
@@ -218,11 +237,24 @@ func TestJudge(t *testing.T) {
 			attempt(e, "tcp-443").Token = ""
 			result(e, "tcp-443").Token = ""
 		}, Unclear, "tcp-443", Inconclusive},
+		{"attempt with a token of another run", func(e *Evidence) {
+			attempt(e, "tcp-443").Token = contract.NewToken("ffffffff")
+			result(e, "tcp-443").Token = attempt(e, "tcp-443").Token
+		}, Unclear, "tcp-443", Inconclusive},
 		{"no scan", func(e *Evidence) { e.Machines[0].Scan = nil }, Unclear, "nmap", Inconclusive},
 		{"scan without a token", func(e *Evidence) { e.Machines[0].ScanToken = "" }, Unclear, "nmap", Inconclusive},
+		{"scan with a token of another run", func(e *Evidence) {
+			e.Machines[0].ScanToken = contract.NewToken("ffffffff")
+		}, Unclear, "nmap", Inconclusive},
+		{"scan with a token that the listener does not know", func(e *Evidence) {
+			e.Machines[0].ScanToken = "oops"
+		}, Unclear, "nmap", Inconclusive},
 		{"scan did not finish", func(e *Evidence) { e.Machines[0].Scan.Finished = false }, Unclear, "nmap", Inconclusive},
 		{"scan skipped ports", func(e *Evidence) { e.Machines[0].Scan.Filtered = 1000 }, Unclear, "nmap", Inconclusive},
-		{"no machines", func(e *Evidence) { e.Machines = nil }, Unclear, "machines", Inconclusive},
+		{"no machine was tested", func(e *Evidence) { e.Machines = nil }, Unclear, "machine", Inconclusive},
+		{"one machine was not tested", func(e *Evidence) { e.Expected = append(e.Expected, "company") }, Unclear, "machine", Inconclusive},
+		{"one machine was tested twice", func(e *Evidence) { e.Machines = append(e.Machines, e.Machines[0]) }, Unclear, "machine", Inconclusive},
+		{"the lab's machines are not known", func(e *Evidence) { e.Expected = nil }, Unclear, "machines", Inconclusive},
 		{"empty plan", func(e *Evidence) {
 			e.Machines[0].Plan.Attempts = nil
 			e.Machines[0].Report.Results = nil
@@ -239,7 +271,7 @@ func TestJudge(t *testing.T) {
 
 		// --- Ping is optional
 		{"ping works outside and is silent inside", func(*Evidence) {}, Ready, "ping", NoPathFound},
-		{"ping has no control", func(e *Evidence) { forget(e, "before-icmp") }, Ready, "ping", NotTested},
+		{"ping has no control", func(e *Evidence) { forget(e, token("before-icmp")) }, Ready, "ping", NotTested},
 		{"ping has a control, but was not sent", func(e *Evidence) { result(e, "ping").Sent = false }, Unclear, "ping", Inconclusive},
 
 		// --- Settings
@@ -323,6 +355,7 @@ func TestSecondMachineCounts(t *testing.T) {
 	evidence, second := sealed(), sealed()
 	bad := second.Machines[0]
 	bad.Plan.Machine = "company" // the report still says "ai"
+	evidence.Expected = append(evidence.Expected, "company")
 	evidence.Machines = append(evidence.Machines, bad)
 	if got := Judge(evidence).Overall; got != Unclear {
 		t.Errorf("overall is %q, want %q", got, Unclear)
@@ -346,7 +379,7 @@ func TestTextFromMachineIsMadeSafe(t *testing.T) {
 
 func TestAcceptedRisksAreAlwaysListed(t *testing.T) {
 	blocked := sealed()
-	arrive(&blocked, "tcp", "t-tcp")
+	arrive(&blocked, "tcp", token("tcp"))
 	for _, evidence := range []Evidence{sealed(), blocked, {AcceptedRisks: []string{TimeService}}} {
 		report := Judge(evidence)
 		if len(report.AcceptedRisks) != 1 || report.AcceptedRisks[0].ID != TimeService || report.AcceptedRisks[0].Meaning == "" {
