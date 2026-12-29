@@ -32,9 +32,12 @@ resource "aws_instance" "listener" {
   # https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-credits-baseline-concepts.html
   instance_type = "t2.micro"
 
-  subnet_id                   = aws_subnet.public.id
-  vpc_security_group_ids      = [aws_security_group.listener.id]
-  associate_public_ip_address = false # it gets the fixed address below
+  # Do not add "associate_public_ip_address = false". The provider reads the fixed address
+  # below as "true", and would then replace this machine at every apply. The subnet gives
+  # out no public addresses anyway.
+  # https://github.com/hashicorp/terraform-provider-aws/issues/47100
+  subnet_id              = aws_subnet.public.id
+  vpc_security_group_ids = [aws_security_group.listener.id]
 
   # The machine switches itself off after some hours (setup.sh). Unlike a lab machine,
   # it must then still be there for the next test.
