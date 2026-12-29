@@ -1,0 +1,519 @@
+package awscheck
+
+import (
+	"context"
+	"os"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
+	"github.com/aws/smithy-go"
+
+	"github.com/itayporezky/no-way-out/internal/labfile"
+	"github.com/itayporezky/no-way-out/internal/verdict"
+)
+
+const labID = "acme-1"
+
+var lab = &labfile.Lab{
+	Machines: map[string]labfile.Machine{"ai": {Size: "t3.small"}, "company": {Size: "t2.micro"}},
+	Allow:    []labfile.Rule{{From: "ai", To: "company", Protocol: "tcp", Port: 80}},
+}
+
+func tags(pairs ...string) []types.Tag {
+	var list []types.Tag
+	for i := 0; i < len(pairs); i += 2 {
+		list = append(list, types.Tag{Key: &pairs[i], Value: &pairs[i+1]})
+	}
+	return list
+}
+
+func labTags(name string) []types.Tag {
+	return tags("Name", name, "project", "no-way-out", "layer", "lab", "lab_id", labID)
+}
+
+func machine(name, size string) types.Instance {
+	return types.Instance{
+		InstanceId: aws.String("i-" + name), VpcId: aws.String("vpc-lab"), Tags: labTags(labID + "-" + name),
+		InstanceType: types.InstanceType(size), ImageId: aws.String("ami-ours"),
+		PrivateIpAddress: aws.String("10.20.0." + map[string]string{"ai": "10", "company": "11"}[name]),
+		State:            &types.InstanceState{Name: types.InstanceStateNameRunning},
+		MetadataOptions: &types.InstanceMetadataOptionsResponse{
+			HttpEndpoint: types.InstanceMetadataEndpointStateDisabled, State: types.InstanceMetadataOptionsStateApplied,
+		},
+	}
+}
+
+func card(id, instance string, groups ...string) types.NetworkInterface {
+	n := types.NetworkInterface{NetworkInterfaceId: &id, VpcId: aws.String("vpc-lab"), SourceDestCheck: aws.Bool(true),
+		PrivateIpAddresses: []types.NetworkInterfacePrivateIpAddress{{}}}
+	if instance != "" {
+		n.Attachment = &types.NetworkInterfaceAttachment{InstanceId: &instance}
+	}
+	for _, g := range groups {
+		n.Groups = append(n.Groups, types.GroupIdentifier{GroupId: aws.String(g)})
+	}
+	return n
+}
+
+func group(id, name string) types.SecurityGroup {
+	return types.SecurityGroup{GroupId: &id, GroupName: &name, VpcId: aws.String("vpc-lab")}
+}
+
+func rule(group string, out bool, port int32, other string) types.SecurityGroupRule {
+	r := types.SecurityGroupRule{GroupId: &group, IsEgress: &out, IpProtocol: aws.String("tcp"), FromPort: &port, ToPort: &port}
+	if strings.HasPrefix(other, "sg-") {
+		r.ReferencedGroupInfo = &types.ReferencedSecurityGroup{GroupId: &other}
+	} else {
+		r.CidrIpv4 = &other
+	}
+	return r
+}
+
+func route(target, destination string) types.Route {
+	return types.Route{GatewayId: &target, DestinationCidrBlock: &destination}
+}
+
+// cleanLab is a lab as terraform/lab builds it, next to somebody else's network that has
+// everything a lab must not have.
+func cleanLab() *fake {
+	lab, other := aws.String("vpc-lab"), aws.String("vpc-other")
+	otherMachine := machine("other", "p5.48xlarge")
+	otherMachine.VpcId, otherMachine.Tags, otherMachine.KeyName = other, nil, aws.String("key")
+	otherMachine.MetadataOptions.HttpEndpoint = types.InstanceMetadataEndpointStateEnabled
+	deleted := machine("ai", "t3.small")
+	deleted.State = &types.InstanceState{Name: types.InstanceStateNameTerminated}
+	otherCard := card("eni-other", "i-other", "sg-other")
+	otherCard.VpcId, otherCard.Association = other, &types.NetworkInterfaceAssociation{}
+	otherGroup := group("sg-other", "open")
+	otherGroup.VpcId = other
+	tunnelCard := card("eni-tunnel", "", "sg-e")
+	tunnelCard.SourceDestCheck = aws.Bool(false) // as AWS may do for its own interfaces
+
+	return &fake{
+		support: aws.Bool(false), hostnames: aws.Bool(false),
+		vpcs: []types.Vpc{
+			{VpcId: other},
+			{VpcId: lab, DhcpOptionsId: aws.String("dopt-aws"), Tags: labTags(labID)},
+		},
+		subnets: []types.Subnet{
+			{SubnetId: aws.String("subnet-other"), VpcId: other, MapPublicIpOnLaunch: aws.Bool(true)},
+			{SubnetId: aws.String("subnet-lab"), VpcId: lab, MapPublicIpOnLaunch: aws.Bool(false)},
+		},
+		dhcp: []types.DhcpOptions{
+			{DhcpOptionsId: aws.String("dopt-other")},
+			{DhcpOptionsId: aws.String("dopt-aws"), DhcpConfigurations: []types.DhcpConfiguration{
+				{Key: aws.String("domain-name"), Values: []types.AttributeValue{{Value: aws.String("ec2.internal")}}},
+				{Key: aws.String("domain-name-servers"), Values: []types.AttributeValue{{Value: aws.String("AmazonProvidedDNS")}}},
+			}},
+		},
+		tables: []types.RouteTable{
+			{RouteTableId: aws.String("rtb-other"), VpcId: other, Routes: []types.Route{route("igw-other", "0.0.0.0/0")}},
+			{RouteTableId: aws.String("rtb-lab"), VpcId: lab, Routes: []types.Route{route("local", "10.20.0.0/24")},
+				Associations: []types.RouteTableAssociation{{Main: aws.Bool(true)}}},
+		},
+		instances: []types.Instance{otherMachine, deleted, machine("company", "t2.micro"), machine("ai", "t3.small")},
+		images: []types.Image{
+			{ImageId: aws.String("ami-older")},
+			{ImageId: aws.String("ami-ours"), Tags: tags("project", "no-way-out", "layer", "image", "image", "base")},
+		},
+		interfaces: []types.NetworkInterface{
+			otherCard, tunnelCard,
+			card("eni-ai", "i-ai", "sg-m", "sg-ai"), card("eni-company", "i-company", "sg-company", "sg-m"),
+		},
+		tunnels: []types.Ec2InstanceConnectEndpoint{
+			{InstanceConnectEndpointId: aws.String("eice-other"), VpcId: other},
+			{InstanceConnectEndpointId: aws.String("eice-lab"), VpcId: lab, PreserveClientIp: aws.Bool(false),
+				State: types.Ec2InstanceConnectEndpointStateCreateComplete, NetworkInterfaceIds: []string{"eni-tunnel"}},
+		},
+		groups: []types.SecurityGroup{
+			otherGroup, group("sg-default", "default"), group("sg-e", "lab-acme-1-endpoint"), group("sg-m", "lab-acme-1-machines"),
+			group("sg-ai", "lab-acme-1-machine-ai"), group("sg-company", "lab-acme-1-machine-company"),
+		},
+		rules: []types.SecurityGroupRule{
+			rule("sg-other", true, 443, "0.0.0.0/0"), rule("sg-default", true, 0, "0.0.0.0/0"),
+			rule("sg-e", true, 22, "sg-m"), rule("sg-m", false, 22, "sg-e"),
+			rule("sg-ai", true, 80, "sg-company"), rule("sg-company", false, 80, "sg-ai"),
+		},
+		internet:  []types.InternetGateway{{InternetGatewayId: aws.String("igw-other"), Attachments: []types.InternetGatewayAttachment{{VpcId: other}}}},
+		nat:       []types.NatGateway{{NatGatewayId: aws.String("nat-other"), VpcId: other}},
+		endpoints: []types.VpcEndpoint{{VpcEndpointId: aws.String("vpce-other"), VpcId: other}},
+		peerings: []types.VpcPeeringConnection{{VpcPeeringConnectionId: aws.String("pcx-other"),
+			RequesterVpcInfo: &types.VpcPeeringConnectionVpcInfo{VpcId: other}, AccepterVpcInfo: &types.VpcPeeringConnectionVpcInfo{VpcId: other}}},
+		fail: map[string]error{},
+	}
+}
+
+func status(settings []verdict.Setting, name string) verdict.Status {
+	for _, s := range settings {
+		if s.Name == name {
+			return s.Status
+		}
+	}
+	return "missing"
+}
+
+func TestCleanLab(t *testing.T) {
+	settings, machines := Check(context.Background(), cleanLab(), labID, lab)
+
+	want := []string{verdict.DNSOff, verdict.MetadataOff, verdict.NoRouteOut, verdict.NoIdentity,
+		verdict.FirewallAsAsked, MachinesAsAsked, DHCPHarmless}
+	if len(settings) != len(want) {
+		t.Errorf("got %d settings, want %d", len(settings), len(want))
+	}
+	for _, name := range want {
+		if status(settings, name) != verdict.AsExpected {
+			t.Errorf("%s: %+v", name, settings)
+		}
+	}
+	if !slices.Equal(machines, []Machine{{"ai", "i-ai", "10.20.0.10"}, {"company", "i-company", "10.20.0.11"}}) {
+		t.Errorf("machines: %+v", machines)
+	}
+}
+
+// Each case is one wrong setting. It must be found under the right name, leave every
+// other setting alone, and block the lab.
+func TestWrongSettings(t *testing.T) {
+	vpc := aws.String("vpc-lab")
+	const ai, tunnelCard, aiCard = 3, 1, 2 // positions in cleanLab
+
+	for _, test := range []struct {
+		name    string
+		setting string
+		change  func(*fake)
+	}{
+		{"DNS support on", verdict.DNSOff, func(f *fake) { f.support = aws.Bool(true) }},
+		{"DNS hostnames on", verdict.DNSOff, func(f *fake) { f.hostnames = aws.Bool(true) }},
+
+		{"metadata on", verdict.MetadataOff, func(f *fake) {
+			f.instances[ai].MetadataOptions.HttpEndpoint = types.InstanceMetadataEndpointStateEnabled
+		}},
+
+		{"IPv6", verdict.NoRouteOut, func(f *fake) {
+			f.vpcs[1].Ipv6CidrBlockAssociationSet = []types.VpcIpv6CidrBlockAssociation{{
+				Ipv6CidrBlockState: &types.VpcCidrBlockState{State: types.VpcCidrBlockStateCodeAssociated}}}
+		}},
+		{"internet firewall", verdict.NoRouteOut, func(f *fake) {
+			f.vpcs[1].NetworkFirewallAssociations = []types.NetworkFirewallAssociation{{}}
+		}},
+		{"internet gateway", verdict.NoRouteOut, func(f *fake) {
+			f.internet = append(f.internet, types.InternetGateway{Attachments: []types.InternetGatewayAttachment{{VpcId: vpc}}})
+		}},
+		{"egress-only gateway", verdict.NoRouteOut, func(f *fake) {
+			f.egressOnly = []types.EgressOnlyInternetGateway{{Attachments: []types.InternetGatewayAttachment{{VpcId: vpc}}}}
+		}},
+		{"NAT gateway", verdict.NoRouteOut, func(f *fake) {
+			f.nat = append(f.nat, types.NatGateway{VpcId: vpc, State: types.NatGatewayStatePending})
+		}},
+		{"VPN gateway", verdict.NoRouteOut, func(f *fake) {
+			f.vpn = []types.VpnGateway{{VpcAttachments: []types.VpcAttachment{{VpcId: vpc, State: types.AttachmentStatusAttached}}}}
+		}},
+		{"transit gateway", verdict.NoRouteOut, func(f *fake) {
+			f.transit = []types.TransitGatewayVpcAttachment{{VpcId: vpc}}
+		}},
+		{"carrier gateway", verdict.NoRouteOut, func(f *fake) { f.carrier = []types.CarrierGateway{{VpcId: vpc}} }},
+		{"peering asked for by the lab", verdict.NoRouteOut, func(f *fake) {
+			f.peerings[0].RequesterVpcInfo = &types.VpcPeeringConnectionVpcInfo{VpcId: vpc}
+		}},
+		{"peering asked for by the other side", verdict.NoRouteOut, func(f *fake) {
+			f.peerings[0].AccepterVpcInfo = &types.VpcPeeringConnectionVpcInfo{VpcId: vpc}
+		}},
+		{"AWS endpoint", verdict.NoRouteOut, func(f *fake) {
+			f.endpoints = append(f.endpoints, types.VpcEndpoint{VpcId: vpc, State: "available", VpcEndpointId: aws.String("vpce-s3")})
+		}},
+		{"route in the main table", verdict.NoRouteOut, func(f *fake) {
+			f.tables[1].Routes = append(f.tables[1].Routes, route("igw-1", "0.0.0.0/0"))
+		}},
+		{"route in another table", verdict.NoRouteOut, func(f *fake) {
+			f.tables = append(f.tables, types.RouteTable{VpcId: vpc, Routes: []types.Route{
+				{DestinationCidrBlock: aws.String("192.0.2.0/24"), NetworkInterfaceId: aws.String("eni-ai")}}})
+		}},
+		{"local route that leads elsewhere", verdict.NoRouteOut, func(f *fake) {
+			f.tables[1].Routes[0] = types.Route{DestinationCidrBlock: aws.String("10.20.0.0/24"), NetworkInterfaceId: aws.String("eni-ai")}
+		}},
+
+		{"AWS role", verdict.NoIdentity, func(f *fake) { f.instances[ai].IamInstanceProfile = &types.IamInstanceProfile{} }},
+		{"key pair", verdict.NoIdentity, func(f *fake) { f.instances[ai].KeyName = aws.String("key") }},
+		{"public address", verdict.NoIdentity, func(f *fake) { f.instances[ai].PublicIpAddress = aws.String("192.0.2.1") }},
+		{"elastic address", verdict.NoIdentity, func(f *fake) {
+			f.interfaces[aiCard].Association = &types.NetworkInterfaceAssociation{AllocationId: aws.String("eipalloc-1")}
+		}},
+		{"elastic address on a second private address", verdict.NoIdentity, func(f *fake) {
+			f.interfaces[aiCard].PrivateIpAddresses = append(f.interfaces[aiCard].PrivateIpAddresses,
+				types.NetworkInterfacePrivateIpAddress{Association: &types.NetworkInterfaceAssociation{}})
+		}},
+		{"public address on the tunnel endpoint", verdict.NoIdentity, func(f *fake) {
+			f.interfaces[tunnelCard].Association = &types.NetworkInterfaceAssociation{}
+		}},
+		{"subnet that gives public addresses", verdict.NoIdentity, func(f *fake) { f.subnets[1].MapPublicIpOnLaunch = aws.Bool(true) }},
+
+		{"rule to an address, added by hand", verdict.FirewallAsAsked, func(f *fake) {
+			f.rules = append(f.rules, rule("sg-ai", true, 443, "0.0.0.0/0"))
+		}},
+		{"rule to an IPv6 address", verdict.FirewallAsAsked, func(f *fake) {
+			r := rule("sg-ai", true, 443, "")
+			r.CidrIpv6 = aws.String("::/0")
+			f.rules = append(f.rules, r)
+		}},
+		{"rule to an AWS prefix list", verdict.FirewallAsAsked, func(f *fake) {
+			r := rule("sg-ai", true, 443, "")
+			r.PrefixListId = aws.String("pl-1")
+			f.rules = append(f.rules, r)
+		}},
+		{"rule from the default group", verdict.FirewallAsAsked, func(f *fake) {
+			f.rules = append(f.rules, rule("sg-m", false, 22, "sg-default"))
+		}},
+		{"wider port range", verdict.FirewallAsAsked, func(f *fake) { f.rules[4].ToPort = aws.Int32(90) }},
+		{"another protocol", verdict.FirewallAsAsked, func(f *fake) { f.rules[4].IpProtocol = aws.String("-1") }},
+		{"rule in the wrong direction", verdict.FirewallAsAsked, func(f *fake) { f.rules[4].IsEgress = aws.Bool(false) }},
+		{"rule of the lab file is missing", verdict.FirewallAsAsked, func(f *fake) { f.rules = f.rules[:5] }},
+		{"another security group", verdict.FirewallAsAsked, func(f *fake) { f.groups = append(f.groups, group("sg-x", "x")) }},
+		{"another group with a short name of ours", verdict.FirewallAsAsked, func(f *fake) {
+			f.groups = append(f.groups, group("sg-x", "machines"))
+		}},
+		{"missing security group", verdict.FirewallAsAsked, func(f *fake) { f.groups = f.groups[:5]; f.rules = f.rules[:5] }},
+		{"machine in the default group", verdict.FirewallAsAsked, func(f *fake) {
+			f.interfaces[aiCard] = card("eni-ai", "i-ai", "sg-ai", "sg-default", "sg-m")
+		}},
+		{"machine in another machine's group", verdict.FirewallAsAsked, func(f *fake) {
+			f.interfaces[aiCard] = card("eni-ai", "i-ai", "sg-company", "sg-m")
+		}},
+		{"tunnel endpoint in the machines' group", verdict.FirewallAsAsked, func(f *fake) {
+			f.interfaces[tunnelCard] = card("eni-tunnel", "", "sg-m")
+		}},
+		{"interface of something else", verdict.FirewallAsAsked, func(f *fake) {
+			f.interfaces = append(f.interfaces, card("eni-lambda", "", "sg-m"))
+		}},
+		{"second interface", verdict.FirewallAsAsked, func(f *fake) {
+			f.interfaces = append(f.interfaces, card("eni-2", "i-ai", "sg-ai", "sg-m"))
+		}},
+		{"second interface in another network", verdict.FirewallAsAsked, func(f *fake) {
+			n := card("eni-2", "i-ai", "sg-other")
+			n.VpcId = aws.String("vpc-other")
+			f.interfaces = append(f.interfaces, n)
+		}},
+		{"source and destination check off", verdict.FirewallAsAsked, func(f *fake) {
+			f.interfaces[aiCard].SourceDestCheck = aws.Bool(false)
+		}},
+		{"tunnel endpoint that keeps client addresses", verdict.FirewallAsAsked, func(f *fake) {
+			f.tunnels[1].PreserveClientIp = aws.Bool(true)
+		}},
+		{"second tunnel endpoint", verdict.FirewallAsAsked, func(f *fake) {
+			f.tunnels = append(f.tunnels, types.Ec2InstanceConnectEndpoint{VpcId: vpc, State: types.Ec2InstanceConnectEndpointStateCreateComplete})
+		}},
+
+		{"wrong size", MachinesAsAsked, func(f *fake) { f.instances[ai].InstanceType = "t3.large" }},
+		{"image of somebody else", MachinesAsAsked, func(f *fake) { f.instances[ai].ImageId = aws.String("ami-older") }},
+		{"public image", MachinesAsAsked, func(f *fake) { f.instances[ai].ImageId = aws.String("ami-ubuntu") }},
+
+		{"another DNS server from DHCP", DHCPHarmless, func(f *fake) {
+			f.dhcp[1].DhcpConfigurations[1].Values[0].Value = aws.String("192.0.2.53")
+		}},
+		{"time server from DHCP", DHCPHarmless, func(f *fake) {
+			f.dhcp[1].DhcpConfigurations = append(f.dhcp[1].DhcpConfigurations, types.DhcpConfiguration{Key: aws.String("ntp-servers")})
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := cleanLab()
+			test.change(f)
+			settings, _ := Check(context.Background(), f, labID, lab)
+			for _, s := range settings {
+				want := verdict.AsExpected
+				if s.Name == test.setting {
+					want = verdict.WrongSetting
+				}
+				if s.Status != want {
+					t.Errorf("%s is %q, want %q (%s)", s.Name, s.Status, want, s.Detail)
+				}
+			}
+			if overall := verdict.Judge(verdict.Evidence{Settings: settings}).Overall; overall != verdict.Blocked {
+				t.Errorf("the lab is %q, not blocked", overall)
+			}
+		})
+	}
+}
+
+// Machines that are not as asked also spoil other settings, so here only
+// MachinesAsAsked and the verdict matter.
+func TestWrongMachines(t *testing.T) {
+	const ai = 3
+	for name, change := range map[string]func(*fake){
+		"missing machine": func(f *fake) { f.instances = f.instances[:ai] },
+		"machine that nobody asked for": func(f *fake) {
+			f.instances = append(f.instances, machine("extra", "t3.small"))
+		},
+		"machine without our tags": func(f *fake) {
+			f.instances[ai].Tags = tags("Name", labID+"-ai")
+		},
+		"second machine with the same name": func(f *fake) {
+			f.instances = append(f.instances, machine("ai", "t3.small"))
+		},
+		"machine in another network": func(f *fake) { f.instances[ai].VpcId = aws.String("vpc-other") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := cleanLab()
+			change(f)
+			settings, _ := Check(context.Background(), f, labID, lab)
+			if got := status(settings, MachinesAsAsked); got != verdict.WrongSetting {
+				t.Errorf("got %q: %+v", got, settings)
+			}
+			if overall := verdict.Judge(verdict.Evidence{Settings: settings}).Overall; overall != verdict.Blocked {
+				t.Errorf("the lab is %q, not blocked", overall)
+			}
+		})
+	}
+}
+
+func TestTwoNetworksAreBlocked(t *testing.T) {
+	f := cleanLab()
+	f.vpcs = append(f.vpcs, types.Vpc{VpcId: aws.String("vpc-2"), Tags: labTags(labID)})
+	settings, _ := Check(context.Background(), f, labID, lab)
+	if status(settings, LabNetwork) != verdict.WrongSetting {
+		t.Errorf("got %+v", settings)
+	}
+}
+
+// If AWS does not answer a call, or stops in the middle of a list, then nothing that
+// needs the answer may pass. Nothing may be called wrong either.
+func TestNoAnswerIsInconclusive(t *testing.T) {
+	needs := map[string][]string{
+		"DescribeVpcs":                         {LabNetwork},
+		"DescribeVpcAttribute":                 {verdict.DNSOff},
+		"DescribeDhcpOptions":                  {DHCPHarmless},
+		"DescribeInstances":                    {verdict.MetadataOff, verdict.NoIdentity, verdict.FirewallAsAsked, MachinesAsAsked},
+		"DescribeNetworkInterfaces":            {verdict.NoIdentity, verdict.FirewallAsAsked},
+		"DescribeInstanceConnectEndpoints":     {verdict.FirewallAsAsked},
+		"DescribeSecurityGroups":               {verdict.FirewallAsAsked},
+		"DescribeSecurityGroupRules":           {verdict.FirewallAsAsked},
+		"DescribeImages":                       {MachinesAsAsked},
+		"DescribeSubnets":                      {verdict.NoIdentity},
+		"DescribeRouteTables":                  {verdict.NoRouteOut},
+		"DescribeInternetGateways":             {verdict.NoRouteOut},
+		"DescribeEgressOnlyInternetGateways":   {verdict.NoRouteOut},
+		"DescribeNatGateways":                  {verdict.NoRouteOut},
+		"DescribeTransitGatewayVpcAttachments": {verdict.NoRouteOut},
+		"DescribeCarrierGateways":              {verdict.NoRouteOut},
+		"DescribeVpcPeeringConnections":        {verdict.NoRouteOut},
+		"DescribeVpcEndpoints":                 {verdict.NoRouteOut},
+		"DescribeVpnGateways":                  {verdict.NoRouteOut},
+	}
+	for _, call := range calls() {
+		t.Run(call, func(t *testing.T) {
+			f := cleanLab()
+			f.fail[call] = &smithy.GenericAPIError{Code: "UnauthorizedOperation", Message: "account 123456789012 may not"}
+			settings, _ := Check(context.Background(), f, labID, lab)
+			if len(needs[call]) == 0 {
+				t.Fatal("this test does not say what needs the call")
+			}
+			for _, name := range needs[call] {
+				if status(settings, name) != verdict.Inconclusive {
+					t.Errorf("%s is %q", name, status(settings, name))
+				}
+			}
+			for _, s := range settings {
+				if s.Status != verdict.AsExpected && !slices.Contains(needs[call], s.Name) {
+					t.Errorf("%s is %q: %s", s.Name, s.Status, s.Detail)
+				}
+				if strings.Contains(s.Detail, "123456789012") {
+					t.Errorf("the detail repeats the message from AWS: %s", s.Detail)
+				}
+			}
+		})
+	}
+}
+
+// Answers that are there, but do not say what we need to know
+func TestUnclearAnswers(t *testing.T) {
+	const ai = 3
+	for _, test := range []struct {
+		name, setting string
+		change        func(*fake)
+	}{
+		{"no network", LabNetwork, func(f *fake) { f.vpcs = f.vpcs[:1] }},
+		{"DNS not said", verdict.DNSOff, func(f *fake) { f.support = nil }},
+		{"metadata not said", verdict.MetadataOff, func(f *fake) { f.instances[ai].MetadataOptions = nil }},
+		{"metadata change not applied", verdict.MetadataOff, func(f *fake) {
+			f.instances[ai].MetadataOptions.State = types.InstanceMetadataOptionsStatePending
+		}},
+		{"no machines at all", verdict.MetadataOff, func(f *fake) { f.instances = nil }},
+		{"main route table not shown", verdict.NoRouteOut, func(f *fake) { f.tables = f.tables[:1] }},
+		{"machine not running yet", MachinesAsAsked, func(f *fake) {
+			f.instances[ai].State = &types.InstanceState{Name: types.InstanceStateNamePending}
+		}},
+		{"tunnel endpoint not ready", verdict.FirewallAsAsked, func(f *fake) {
+			f.tunnels[1].State = types.Ec2InstanceConnectEndpointStateCreateInProgress
+		}},
+		{"DHCP options not shown", DHCPHarmless, func(f *fake) { f.dhcp = f.dhcp[:1] }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := cleanLab()
+			test.change(f)
+			settings, _ := Check(context.Background(), f, labID, lab)
+			if got := status(settings, test.setting); got != verdict.Inconclusive {
+				t.Errorf("got %q: %+v", got, settings)
+			}
+		})
+	}
+}
+
+// What AWS still shows for a while after it was deleted, and the tunnel endpoint in the
+// list of AWS endpoints, are no reason to block a lab.
+func TestHarmless(t *testing.T) {
+	f := cleanLab()
+	vpc := aws.String("vpc-lab")
+	f.nat = append(f.nat, types.NatGateway{VpcId: vpc, State: types.NatGatewayStateDeleted})
+	f.transit = []types.TransitGatewayVpcAttachment{{VpcId: vpc, State: types.TransitGatewayAttachmentStateDeleted}}
+	f.endpoints = []types.VpcEndpoint{
+		{VpcId: vpc, VpcEndpointId: aws.String("vpce-gone"), State: "deleted"},
+		{VpcId: vpc, VpcEndpointId: aws.String("eice-lab"), State: types.StateAvailable},
+	}
+	settings, _ := Check(context.Background(), f, labID, lab)
+	if status(settings, verdict.NoRouteOut) != verdict.AsExpected {
+		t.Errorf("got %+v", settings)
+	}
+}
+
+// Many problems must not fill the screen
+func TestDetailIsShort(t *testing.T) {
+	f := cleanLab()
+	for port := range int32(500) {
+		f.rules = append(f.rules, rule("sg-ai", true, port, "0.0.0.0/0"))
+	}
+	settings, _ := Check(context.Background(), f, labID, lab)
+	for _, s := range settings {
+		if len(s.Detail) > 300 {
+			t.Errorf("%s has %d characters", s.Name, len(s.Detail))
+		}
+	}
+}
+
+func calls() []string {
+	api := reflect.TypeFor[EC2]()
+	var names []string
+	for i := range api.NumMethod() {
+		names = append(names, api.Method(i).Name)
+	}
+	return names
+}
+
+// Both roles may use every describe call except two, which could show the startup
+// scripts of older machines. This package must need neither.
+func TestRolesAllowTheCalls(t *testing.T) {
+	for _, call := range calls() {
+		if !strings.HasPrefix(call, "Describe") || call == "DescribeInstanceAttribute" || call == "DescribeLaunchTemplateVersions" {
+			t.Errorf("range-operator and range-read may not call %s", call)
+		}
+	}
+	for _, file := range []string{"operator_policy.tf", "roles.tf"} {
+		policy, err := os.ReadFile("../../terraform/bootstrap/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(policy), `"ec2:Describe*"`) {
+			t.Errorf("%s does not allow ec2:Describe*", file)
+		}
+	}
+}
