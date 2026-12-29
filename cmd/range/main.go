@@ -19,8 +19,9 @@ import (
 const usage = `usage:
   range create FILE [-expires-in 40m]  build a lab and look for ways out. Keep it only if
                                        there is no path found. It deletes itself later
-  range test FILE [-leak dns-on]       the same, but always delete the lab. With a leak made
-                                       on purpose, succeed only if the test finds it
+  range test FILE [-leak NAME]         the same, but always delete the lab. With a leak made
+                                       on purpose, succeed only if the test finds it. NAME is
+                                       dns-on, metadata-on, internet-route or port-8443
   range check-listener                 see if the listener outside hears this computer
   range delete [LAB_ID]                delete a lab now, without LAB_ID the active one
   range status                         the active lab, its time left, and what exists
@@ -79,7 +80,7 @@ func run(ctx context.Context, args []string) error {
 		return build(ctx, order{file: words[0], expiresIn: *expiresIn, keep: true})
 
 	case "test":
-		leak := flags.String("leak", "", "")
+		leak := flags.String("leak", "none", "")
 		words, err := parse(flags, args, 1)
 		if err != nil {
 			return err
@@ -87,9 +88,11 @@ func run(ctx context.Context, args []string) error {
 		if len(words) == 0 {
 			return badInput("test needs a lab file")
 		}
-		// More to come: terraform/lab knows the same list
-		if *leak != "" && *leak != "dns-on" {
-			return badInput("-leak can only be dns-on")
+		if _, known := leaks[*leak]; !known && *leak != "none" {
+			return badInput("-leak can only be none, %s", leakNames())
+		}
+		if *leak == "none" {
+			*leak = ""
 		}
 		ctx, stop := catchCtrlC(ctx)
 		defer stop()

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -27,6 +26,12 @@ type order struct {
 	expiresIn time.Duration // 0 means as long as the lab file says
 	leak      string        // a hole to make on purpose, or "" for none
 	keep      bool          // keep the lab if the test finds no path
+}
+
+// mayKeep decides if a lab stays. One with a leak never does, whatever its report says:
+// nobody may ever work in it.
+func (o order) mayKeep(result verdict.Overall) bool {
+	return o.keep && o.leak == "" && result == verdict.Ready
 }
 
 // build builds a lab, looks for ways out of it, and deletes it unless it may be kept. It
@@ -54,6 +59,9 @@ func build(ctx context.Context, o order) error {
 	}
 	defer t.close()
 	if err := t.checkListener(ctx); err != nil {
+		if o.leak != "" {
+			return fmt.Errorf("%w. Without it nobody can see if a leak is really open, so nothing was built", err)
+		}
 		log("WARNING: %v. Without it this lab can only end as inconclusive", err)
 	}
 	if err := ctx.Err(); err != nil {
@@ -93,16 +101,16 @@ func build(ctx context.Context, o order) error {
 	if err := runner.Test(ctx, lab, func(ctx context.Context) (bool, error) {
 		var err error
 		report, err = t.run(ctx, settings, tofu)
-		return o.keep && report.Overall == verdict.Ready, err
+		return o.mayKeep(report.Overall), err
 	}); err != nil {
 		return err
 	}
 
 	switch {
 	case o.leak != "":
-		if missed := missedDNS(report, settings); len(missed) > 0 {
+		if missing := leaks[o.leak].missing(report, settings); len(missing) > 0 {
 			return fmt.Errorf("the lab was deleted. Its test ended as %s, but the leak %s was not noticed by %s",
-				report.Overall, o.leak, strings.Join(missed, ", "))
+				report.Overall, o.leak, strings.Join(missing, ", "))
 		}
 		log("the test found the leak %s, as it should, and the lab was deleted", o.leak)
 	case report.Overall != verdict.Ready:
@@ -113,26 +121,6 @@ func build(ctx context.Context, o order) error {
 		log("the test ended as ready, as it should, and the lab was deleted")
 	}
 	return nil
-}
-
-// missedDNS names every part of the test that should have noticed the leak dns-on and did
-// not. "blocked" alone proves little, because any other wrong setting gives that too.
-func missedDNS(report sealtest.Report, lab *labfile.Lab) []string {
-	found := func(machine, check string, status verdict.Status) bool {
-		return slices.ContainsFunc(report.Checks, func(c verdict.Check) bool {
-			return c.Machine == machine && c.Name == check && c.Status == status
-		})
-	}
-	var missed []string
-	if !found("", verdict.DNSOff, verdict.WrongSetting) {
-		missed = append(missed, "the settings check")
-	}
-	for _, name := range slices.Sorted(maps.Keys(lab.Machines)) {
-		if !found(name, "aws-dns", verdict.Leak) {
-			missed = append(missed, "the probe on "+name)
-		}
-	}
-	return missed
 }
 
 // deleteLab does not catch Ctrl-C. Being killed is safe at any point: a running
