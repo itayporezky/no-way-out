@@ -64,7 +64,7 @@ If even that job fails, the listener switches itself off 8 hours after its start
 long run, make sure it is off (`just listener-off`), so that the 8 hours start with the run.
 
 **A red job** means that the test did not end as it should: a normal lab that was not
-"no path found", or a leak that the settings check or the probe missed. The others go on.
+"no path found", or a leak that was not noticed for the right reason. The others go on.
 
 **One at a time.** The jobs of a run follow each other, and a second run of `lab` or `nuke`
 waits for the first. Only one can wait: a third takes its place, and GitHub cancels the
@@ -211,7 +211,7 @@ waiting.
 
 | | |
 |---|---|
-| One lab | about 15 minutes on GitHub (estimate: 8 to 11 for the lab, the rest for setup) |
+| One lab | about 15 minutes on GitHub (estimate: 8 to 11 for the lab as on the laptop, the rest for setup) |
 | `all`, 17 labs and the last job | about 4 hours, 260 minutes |
 | In GitHub's money, at [$0.006 a minute](https://docs.github.com/en/billing/reference/actions-runner-pricing) | about $1.60 |
 | Free each month for a private repository | [$12](https://docs.github.com/en/billing/concepts/product-billing/github-actions#included-compute-usage-and-storage), which is 2,000 minutes |
