@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -76,6 +77,9 @@ type Driver struct {
 	guessed float64 // the part of it that nobody told us, so it is the worst case
 	known   int64   // tokens of the conversation up to the last answer, as the host counted them
 	added   int     // bytes that came after it
+
+	once   sync.Once
+	secret *regexp.Regexp // finds Secret in a text, see hide
 
 	// The import worker is another goroutine, and calls Decided
 	mu      sync.Mutex

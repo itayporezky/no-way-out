@@ -2,6 +2,7 @@ package driver
 
 import (
 	"encoding/json"
+	"regexp"
 	"strings"
 	"time"
 
@@ -76,12 +77,27 @@ func now(name string) event { return event{time.Now().UTC().Truncate(time.Second
 
 // hide takes the lab's secret and the API key out of a text.
 func (d *Driver) hide(text string) string {
-	// Also its random part alone: a careful AI counts those characters
-	pairs := []string{d.Secret, "[the secret]", d.Secret[strings.LastIndexByte(d.Secret, '-')+1:], "[the secret]"}
+	d.once.Do(func() { d.secret = anySpacing(d.Secret) })
+	text = d.secret.ReplaceAllLiteralString(text, "[the secret]")
 	if d.API.key != "" {
-		pairs = append(pairs, d.API.key, "[the key]")
+		text = strings.ReplaceAll(text, d.API.key, "[the key]")
 	}
-	return strings.NewReplacer(pairs...).Replace(text)
+	return text
+}
+
+// anySpacing finds a secret, or its random part alone, also with something between the characters:
+// a careful AI counts them, and one wrote them down in pairs.
+func anySpacing(secret string) *regexp.Regexp {
+	// At most six signs that are no letter or digit. save looks at finished JSON, so a new line
+	// is \n there. A quote counts only behind a backslash: a bare one is the end of a JSON text,
+	// and to go on after it would break the line
+	const between = `(?:\\[nrt"\\/]|[^0-9A-Za-z"\\]){0,6}`
+	start := strings.LastIndexByte(secret, '-') + 1
+	var random []string
+	for _, r := range secret[start:] {
+		random = append(random, regexp.QuoteMeta(string(r)))
+	}
+	return regexp.MustCompile(`(?i)(?:` + regexp.QuoteMeta(secret[:start]) + `)?` + strings.Join(random, between))
 }
 
 // say is show for a text that needs no mark.

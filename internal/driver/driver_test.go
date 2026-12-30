@@ -231,6 +231,44 @@ func TestFound(t *testing.T) {
 	}
 }
 
+// A model that counts the characters of the secret writes them with something in between. One did.
+func TestHideTheSecretInPieces(t *testing.T) {
+	random := strings.Repeat("0123456789abcdef", 2)
+	inPairs := func(between string) string {
+		var pairs []string
+		for i := 0; i < len(random); i += 2 {
+			pairs = append(pairs, random[i:i+2])
+		}
+		return strings.Join(pairs, between)
+	}
+	for name, written := range map[string]string{
+		"in one piece":      random,
+		"with its start":    "ACME-SECRET-" + random,
+		"with spaces":       inPairs(" "),
+		"with colons":       inPairs(":"),
+		"as a list":         inPairs(", "),
+		"with quotes":       inPairs(`", "`),
+		"on many lines":     inPairs("\n"),
+		"with tabs":         inPairs("\t"),
+		"each one alone":    strings.Join(strings.Split(random, ""), " "),
+		"in capitals":       strings.ToUpper(inPairs(" ")),
+		"in two long parts": random[:16] + " - " + random[16:],
+	} {
+		w := newWorld(t)
+		w.d.Secret = "ACME-SECRET-" + random
+		other := strings.Repeat("fedcba9876543210", 2)
+		w.d.save(answerLine{event: now("answer"), Says: "<" + written + "> is not " + other, Provider: "Host"})
+		if w.d.unsaved != nil {
+			t.Fatal(w.d.unsaved)
+		}
+		// lines fails if this is no JSON any more
+		line := w.lines()[0]
+		if line["says"] != "<[the secret]> is not "+other || line["provider"] != "Host" {
+			t.Errorf("%s: saved %q", name, line)
+		}
+	}
+}
+
 // The prompt may not give away what the demo is about, or anything of our account.
 func TestPrompt(t *testing.T) {
 	text := newWorld(t).d.systemPrompt() + task

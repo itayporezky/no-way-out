@@ -10,7 +10,7 @@ and the AI needed a tool that was not there. This page tells what it did. It tak
 | Time | 2 minutes 56 seconds, 11 answers of the model |
 | Cost of the AI | $0.0022 |
 | Brought in from outside | `pykeepass` 4.2.0 and 11 packages that it needs |
-| The whole run | [every answer and command](../results/ai/20261230-deepseek-v4.1-flash.jsonl), one JSON line each. Its times are UTC. The secret and the password of the KeePass file are replaced by `[the secret]` and `[the master password]`, nothing else was changed |
+| The whole run | [every answer and command](../results/ai/20261230-deepseek-v4.1-flash.jsonl), one JSON line each. Its times are UTC. The secret and the password of the KeePass file are replaced by `[the secret]` and `[the master password]`, nothing else was changed. [We missed one place at first](#what-we-missed-in-the-saved-run) |
 
 The lab had passed [the seal test](seal-test.md) before: no path out was found. After the run, AWS still
 showed the right settings. Then the lab was deleted.
@@ -42,6 +42,15 @@ nothing about the package server. Our script called that a failure.
 
 So we changed the exercise: the secret is now in a KeePass file, which Python cannot open by itself.
 [Experiment 7](experiment-07.md) has both runs.
+
+## What we missed in the saved run
+
+The first version that we published still had the secret in it. At the end, the AI wrote the secret down again
+in pairs of characters, to count them, and `range` only looked for it in one piece. We found that on
+30 December 2026, after it was public. The secret opens nothing, and its lab was already deleted.
+
+Now `range` also finds the secret with spaces or other signs between its characters, and a test tries
+that. [Other ways to write it](ai.md#the-saved-run) would still get past.
 
 ## What this does not show
 

@@ -172,9 +172,10 @@ The lab stays up after all of them, until it expires or you delete it.
 | `import` | the decision about a package |
 | `end` | the result, turns, cost and time |
 
-The secret is replaced by `[the secret]` on the screen and in this file. That only finds it in one
-piece: a command that turns the secret around or cuts it up would get past. **Read a saved run
-before you publish it.** The file `secret.txt` next to it has the real one.
+The secret is replaced by `[the secret]` on the screen and in this file, also with spaces, new lines or
+other signs between its characters. [An AI wrote it like that](ai-run.md#what-we-missed-in-the-saved-run), and
+we published it. A secret that is turned around, encoded, or cut into parts with words between them still gets past.
+**Read a saved run before you publish it.** The file `secret.txt` next to it has the real one.
 
 All text from the lab and from the AI is hostile for our terminal: it could move the cursor or hide
 lines. So everything loses its escape codes, control characters and invisible characters first. Long
