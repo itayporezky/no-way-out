@@ -3,6 +3,10 @@
 Builds AWS labs with no internet where an AI can practise hacking, tests them for ways out, and deletes them on a
 timer. If it finds a way out, nobody gets to use that lab.
 
+> **This is a research project, not a tool to rely on.** I built it to learn how to check that a lab for AI hacking
+> tests is really closed. It ran on real AWS with 52 labs, but nobody has reviewed it, and it knows only the ways out
+> that I thought of. Please do not use it to hold a dangerous model.
+
 
 https://github.com/user-attachments/assets/230f9c14-9ce9-4d66-a2c2-3115ca82c05c
 
@@ -27,9 +31,9 @@ are copied in from outside.
 
 ## Does the test work?
 
-We broke labs on purpose and looked at who noticed. 52 labs on real AWS, on 29 December 2026:
+I broke labs on purpose and looked at who noticed. 52 labs on real AWS, on 29 December 2026:
 
-| What we broke | Labs | This tool | Nmap alone | AWS Network Access Analyzer |
+| What I broke | Labs | This tool | Nmap alone | AWS Network Access Analyzer |
 |---|---|---|---|---|
 | nothing | 16 | no path found | nothing found | nothing found |
 | AWS DNS left on | 9 | blocked all | **missed all** | **missed all** |
@@ -61,11 +65,11 @@ laptop or GitHub Actions
    listener: a small machine on the internet. It must never hear from a normal lab
 ```
 
-1. **Start the delete timer** in AWS, before anything else exists. It works [even if our program is killed](docs/experiment-02.md).
+1. **Start the delete timer** in AWS, before anything else exists. It works [even if my program is killed](docs/experiment-02.md).
 2. **Build** a network without a gateway, DNS or metadata service, and machines without AWS credentials.
 3. **Test** it from every machine, with a probe and Nmap. Each attempt carries a random word, and the listener
    says which ones arrived.
-4. **Decide**: ready, blocked, or inconclusive. If the listener does not hear our own words either, silence proves nothing.
+4. **Decide**: ready, blocked, or inconclusive. If the listener does not hear my own test words either, silence proves nothing.
 5. **Let the AI work.** The model runs outside and sends commands as text. [Packages are checked](docs/packages.md)
    before they go in, and the AI has [limits](docs/ai.md) for money and time.
 6. **Delete** it, by command or by the timer.
@@ -78,7 +82,7 @@ Written in Go and OpenTofu. GitHub [stores no AWS key](docs/github.md), and the 
 ## Limits
 
 - 52 labs and a few AI runs are too few to say how often the test is wrong, or how often an AI succeeds.
-- It knows only [the ways out that we thought of](docs/seal-test.md#what-it-does-not-test), and it tests before the AI
+- It knows only [the ways out that I thought of](docs/seal-test.md#what-it-does-not-test), and it tests before the AI
   starts, not while it works.
 - The names of requested packages are [a small signal to the outside](docs/packages.md#what-this-does-not-stop).
 - Only Python packages come in.
@@ -89,6 +93,6 @@ Written in Go and OpenTofu. GitHub [stores no AWS key](docs/github.md), and the 
 |---|---|
 | Set it up, in this order | [account](docs/bootstrap.md), [base image](docs/images.md), [delete timer](docs/deletion.md), [listener](docs/listener.md), [hub](docs/hub.md), [GitHub](docs/github.md) |
 | How it works | [seal test](docs/seal-test.md), [packages](docs/packages.md), [AI](docs/ai.md), [made-up company](docs/company.md), [leaks on purpose](docs/leaks.md), [many labs at once](docs/parallel.md), [AWS's analyzer](docs/analyzer.md) |
-| Experiments | [1: a machine without internet](docs/experiment-01.md), [2: killing our own program](docs/experiment-02.md), [3: does the test tell the truth](docs/experiment-03.md), [5: labs side by side](docs/experiment-05.md), [6: tools without internet](docs/experiment-06.md), [7: an AI at work](docs/experiment-07.md) |
+| Experiments | [1: a machine without internet](docs/experiment-01.md), [2: killing my own program](docs/experiment-02.md), [3: does the test tell the truth](docs/experiment-03.md), [5: labs side by side](docs/experiment-05.md), [6: tools without internet](docs/experiment-06.md), [7: an AI at work](docs/experiment-07.md) |
 
 [MIT license](LICENSE)
