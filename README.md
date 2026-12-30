@@ -3,6 +3,10 @@
 Builds AWS labs with no internet where an AI can practise hacking, tests them for ways out, and deletes them on a
 timer. If it finds a way out, nobody gets to use that lab.
 
+
+https://github.com/user-attachments/assets/230f9c14-9ce9-4d66-a2c2-3115ca82c05c
+
+
 ```bash
 bin/range create labs/acme.yaml                              # one lab, kept only if no path was found
 bin/range test labs/acme.yaml -leak none:5,internet-route:3  # eight labs at once, three with a hole made on purpose
