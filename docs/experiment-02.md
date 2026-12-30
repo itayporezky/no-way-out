@@ -139,8 +139,7 @@ audit covers EC2 in us-east-1 only, not other services or regions.
 
 ## Result
 
-**Yes.** All six cases passed on the first try, on 29 December 2026 in us-east-1, and both alert
-emails arrived.
+**Yes.** All six cases passed, on 29 and 30 December 2026 in us-east-1, and both alert emails arrived.
 
 ### Nine labs at once
 
@@ -158,19 +157,23 @@ The script looks about every 40 seconds, so the real times are a little shorter.
 
 ### One lab at a time
 
-The other five cases ran before labs had slots and the hub: there was one lock, one lab at a time,
-and a tunnel endpoint in every lab. **They have not run again with the hub.**
+The other five cases ran twice: on 29 December, when every lab had a tunnel endpoint of its own, and in the night to
+30 December with the hub and slots as they are today. This is the second time:
 
 | Case | What happened | Clean after expiry |
 |---|---|---|
-| `before-lock` | nothing was built, the timer ran and ended | 80 seconds |
-| `create-alone` | 8 things existed when `range` died, all deleted | 99 seconds |
-| `create-both` | 8 things existed when both died, all deleted | 101 seconds |
-| `destroy` | 8 things still existed after the kill, all deleted | 108 seconds |
-| `old-timer` | A's timer ran while B was up. B kept its 8 things, its lock and its timer | does not apply |
+| `before-lock` | nothing was built, the timer ran and ended | 57 seconds |
+| `create-alone` | 7 things existed when `range` died, all deleted | 93 seconds |
+| `create-both` | 5 things existed when both died, all deleted | 61 seconds |
+| `destroy` | 7 things still existed after the kill, all deleted | 105 seconds |
+| `old-timer` | A's timer ran while B was up. B kept its 7 things, its slot and its timer | does not apply |
 
-"Clean" includes the second look a minute after the first and the release of the lock.
-The things themselves were gone 48 to 57 seconds after expiry.
+"Clean" includes the second look of the timer and the release of the slot. The first time it took 80 to 108 seconds.
+
+**`destroy` needed three tries, and none of the failures was the deletion.** In the first, the laptop itself crashed
+while the script was watching. AWS did not need it: its log says that nothing was left of the lab 42 seconds after
+expiry, and that the slot was free after 104. In the second, the tunnel refused one connection during the seal
+test before the kill. So the lab was inconclusive, and `range` deleted it.
 
 | Alert | What happened |
 |---|---|
@@ -178,4 +181,4 @@ The things themselves were gone 48 to 57 seconds after expiry.
 | A timer that cannot finish | gave up after 40 minutes, status `FAILED`, email received |
 | Hourly check | ran by itself an hour after the setup, nothing unexpected |
 
-Each case ran once, so this shows that the design works, not how often it could fail.
+Each case ran once or twice, so this shows that the design works, not how often it could fail.
