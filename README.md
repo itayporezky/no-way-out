@@ -15,6 +15,16 @@ bin/range ai LAB_ID                                          # an AI works in a 
 
 It cannot prove that a lab is closed. It says "no path found", and lists what it tried.
 
+## Why
+
+In July 2026, Anthropic reported that [a mistake in the setup had left test machines with live internet
+access](https://www.anthropic.com/news/investigating-incidents-cybersecurity-evals), and that its models had got into
+the systems of three real organisations. The same month, OpenAI reported that its models had got out of a test [through
+a package proxy that they were allowed to use](https://openai.com/index/hugging-face-model-evaluation-security-incident/).
+
+So here every lab is tested before an AI gets it, and the package server has no way to the internet: checked packages
+are copied in from outside.
+
 ## Does the test work?
 
 We broke labs on purpose and looked at who noticed. 52 labs on real AWS, on 29 December 2026:
