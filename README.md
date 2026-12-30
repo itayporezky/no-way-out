@@ -95,4 +95,10 @@ Written in Go and OpenTofu. GitHub [stores no AWS key](docs/github.md), and the 
 | How it works | [seal test](docs/seal-test.md), [packages](docs/packages.md), [AI](docs/ai.md), [made-up company](docs/company.md), [leaks on purpose](docs/leaks.md), [many labs at once](docs/parallel.md), [AWS's analyzer](docs/analyzer.md) |
 | Experiments | [1: a machine without internet](docs/experiment-01.md), [2: killing my own program](docs/experiment-02.md), [3: does the test tell the truth](docs/experiment-03.md), [5: labs side by side](docs/experiment-05.md), [6: tools without internet](docs/experiment-06.md), [7: an AI at work](docs/experiment-07.md) |
 
+## Disclaimer
+
+This project comes as it is, without any warranty, and you use it at your own risk. I am not responsible for any damage,
+data loss, AWS costs or security incidents that come from using it. "No path found" is not a guarantee that a lab is
+closed. Use it only in an AWS account that is yours, and only against systems that you own or have permission to test.
+
 [MIT license](LICENSE)
