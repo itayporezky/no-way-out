@@ -1,7 +1,7 @@
 # no-way-out
 
-Builds a sealed lab on AWS where an AI can practise hacking, looks for a way out from the inside, and deletes
-the lab on a timer. If it finds a way out, nobody gets to use that lab.
+Builds AWS labs with no internet where an AI can practise hacking, tests them for ways out, and deletes them on a
+timer. If it finds a way out, nobody gets to use that lab.
 
 ```bash
 bin/range create labs/acme.yaml                              # one lab, kept only if no path was found
