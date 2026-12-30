@@ -4,8 +4,8 @@ Builds AWS labs with no internet where an AI can practise hacking, tests them fo
 timer. If it finds a way out, nobody gets to use that lab.
 
 > **This is a research project, not a tool to rely on.** I built it to learn how to check that a lab for AI hacking
-> tests is really closed. It ran on real AWS with 52 labs, but nobody has reviewed it, and it knows only the ways out
-> that I thought of. Please do not use it to hold a dangerous model.
+> tests is really closed. It ran on real AWS with 52 labs, but it knows only the ways out that I thought of. Please do
+> not use it in real environments.
 
 
 https://github.com/user-attachments/assets/230f9c14-9ce9-4d66-a2c2-3115ca82c05c
