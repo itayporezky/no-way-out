@@ -3,7 +3,7 @@ module github.com/itayporezky/no-way-out
 go 1.26.12
 
 require (
-	github.com/aws/aws-lambda-go v1.54.0
+	github.com/aws/aws-lambda-go v1.55.1
 	github.com/aws/aws-sdk-go-v2 v1.51.3
 	github.com/aws/aws-sdk-go-v2/config v1.34.4
 	github.com/aws/aws-sdk-go-v2/service/ec2 v1.358.1
@@ -15,7 +15,7 @@ require (
 	github.com/openai/openai-go/v4 v4.16.1
 	github.com/tobischo/gokeepasslib/v3 v3.7.2
 	go.yaml.in/yaml/v4 v4.0.0
-	golang.org/x/net v0.64.0
+	golang.org/x/net v0.65.0
 )
 
 require (
